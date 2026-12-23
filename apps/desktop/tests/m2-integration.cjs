@@ -1,0 +1,100 @@
+// Test-only transport through the real Rust LocalService and SQLCipher.
+// Requires Playwright, an extracted Chromium, Vite preview, and cargo build --example integration_driver.
+const { chromium } = require('playwright');
+const { spawn } = require('node:child_process');
+const { createInterface } = require('node:readline');
+const { mkdtempSync, readFileSync, rmSync } = require('node:fs');
+const { tmpdir } = require('node:os');
+const path = require('node:path');
+const assert = require('node:assert/strict');
+const dir = mkdtempSync(path.join(tmpdir(), 'auditos-m2-test-'));
+const executable = process.env.AUDITOS_DRIVER;
+assert(executable, 'Set AUDITOS_DRIVER');
+function startDriver() {
+  const proc = spawn(executable, ['--fixture-dir', dir], { stdio: ['pipe','pipe','inherit'] });
+  const waiters = [];
+  createInterface({ input:proc.stdout }).on('line', l => {
+    const waiter = waiters.shift();
+    if (waiter) waiter.resolve(JSON.parse(l));
+  });
+  proc.on('exit', () => waiters.splice(0).forEach(w => w.reject(new Error('Driver exited'))));
+  return {
+    call(command,args) { return new Promise((resolve,reject) => { waiters.push({resolve,reject}); proc.stdin.write(JSON.stringify({command,args})+'\n'); }); },
+    close() { return new Promise(resolve=>{proc.once('exit',resolve);proc.stdin.end()}); }
+  };
+}
+(async()=>{
+  let driver = startDriver(), browser;
+  try {
+    browser = await chromium.launch({ executablePath:process.env.CHROMIUM_PATH, args:['--no-sandbox'], headless:true });
+    const page = await browser.newPage({viewport:{width:1366,height:768}, acceptDownloads:true});
+    const errors=[];
+    page.on('pageerror', e=>errors.push(String(e)));
+    await page.exposeFunction('fixtureInvoke',(name,args)=>driver.call(name,args));
+    await page.addInitScript(()=>{window.__TAURI__={core:{invoke:async(name,args)=>{const r=await window.fixtureInvoke(name,args);if(!r.ok)throw r.error;return r.value;}}}});
+    const button=(name)=>page.getByRole('button',{name,exact:true});
+    const nav=async name=>page.locator('.sidebar').getByRole('button',{name,exact:true}).click();
+    const dialog=()=>page.getByRole('dialog');
+    const fill=(name,v)=>dialog().locator('[name="'+name+'"]').fill(v);
+    const select=(name,v)=>dialog().locator('[name="'+name+'"]').selectOption(v);
+    const submit=()=>dialog().getByRole('button',{name:'Enregistrer',exact:true}).click();
+    const gone=()=>dialog().waitFor({state:'hidden'});
+    const see=async text=>page.getByText(text,{exact:true}).first().waitFor();
+    await page.goto(process.env.AUDITOS_PREVIEW_URL || 'http://127.0.0.1:4173');
+    await page.getByLabel(/Nom du cabinet/).fill('Cabinet Horizon Audit');
+    await page.getByLabel(/Utilisateur local/).fill('Alex Test');
+    await button('Continuer').click();
+    await button('Continuer').click();
+    await button('Démarrer AuditOS').click();
+    await see('Vos engagements');
+    await nav('Clients'); await button('Nouveau client').click();
+    for(const [k,v] of Object.entries({code:'HZN-001',name:'SOCAM Industries SA',sector:'Industrie',identifier:'CM-TEST-2026',notes:'Contrôle interne à documenter.'})) await fill(k,v);
+    await submit(); await gone(); await see('SOCAM Industries SA');
+    await button('Nouvelle version').click(); await fill('notes','Notes révisées de contrôle interne.');await submit();await gone();await see('Version 2');
+    await button('Reprendre').click();await submit();await gone();await see('Version 3');
+    const pdf=Buffer.from('%PDF-1.7\nAuditOS fixture v1\n%%EOF');
+    await button('Ajouter').click();
+    await dialog().locator('[name=file]').setInputFiles({name:'statuts.pdf',mimeType:'application/pdf',buffer:pdf});
+    await submit();await gone();await see('statuts.pdf');
+    const downloaded=page.waitForEvent('download');await button('Original').click();
+    assert.deepEqual(readFileSync(await (await downloaded).path()),pdf);
+    await button('Versionner').click();
+    await dialog().locator('[name=file]').setInputFiles({name:'statuts.pdf',mimeType:'application/pdf',buffer:Buffer.from('%PDF-1.7\nAuditOS fixture v2\n%%EOF')});
+    await submit();await gone();
+    await page.locator('.doc-line').nth(1).waitFor();
+    await nav('Équipe'); await button('Collaborateur').click();
+    await fill('name','Marie Test');await select('role','manager');await submit();await gone();await see('Marie Test');
+    await nav('Engagements');await button('Nouvelle mission').click();
+    await dialog().locator('[name=client]').selectOption({label:'SOCAM Industries SA'});
+    await fill('reference','AUD-2026-001');await fill('mandate','2026–2028');
+    await fill('start','2026-01-01');await fill('end','2026-12-31');await fill('due','2027-06-30');
+    await dialog().locator('[name=lead]').selectOption({label:'Marie Test'});
+    assert(await dialog().locator('option[value=banking]').evaluate(el=>el.disabled));
+    assert(await dialog().locator('option[value=insurance]').evaluate(el=>el.disabled));
+    await submit();await gone();await see('Étapes de la mission');
+    await page.locator('.business-tabs').getByRole('button',{name:'Planning',exact:true}).click();
+    await button('Nouveau jalon').waitFor();assert(await button('Nouveau jalon').isDisabled());
+    await page.locator('.business-tabs').getByRole('button',{name:'Acceptation et maintien',exact:true}).click();
+    await button('Documenter la décision').click();await select('independence','issue');await select('conflict','clear');await select('decision','accept');await fill('rationale','Test de blocage puis décision documentée.');
+    await submit();await dialog().getByRole('alert').getByText(/Acceptation bloquée/).waitFor();
+    await select('independence','clear');await submit();await gone();await see('Décision enregistrée');
+    await page.locator('.business-tabs').getByRole('button',{name:'Planning',exact:true}).click();
+    await button('Nouveau jalon').click();await fill('title','Revue des comptes');await dialog().locator('[name=actor]').selectOption({label:'Marie Test'});await submit();await gone();await see('Revue des comptes');
+    await button('Terminer').click();await see('Terminé');
+    await page.getByLabel('Thème').selectOption('dark');
+    assert.equal(await page.locator('html').getAttribute('data-theme'),'dark');
+    await button('Masquer ou afficher le menu').click();await page.locator('.sidebar').waitFor({state:'hidden'});
+    await button('Masquer ou afficher le menu').click();await nav('Journal d’activité');await see('Opérations métier');
+    await driver.close();driver=startDriver();await page.reload();await see('Vos engagements');await nav('Engagements');await see('AUD-2026-001');
+    await button('Ouvrir').click();await see('Étapes de la mission');
+    await page.locator('.business-tabs').getByRole('button',{name:'Planning',exact:true}).click();await see('Revue des comptes');await see('Terminé');
+    assert.equal(await page.locator('html').getAttribute('data-theme'),'dark');
+    await nav('Clients');await see('SOCAM Industries SA');await see('Version 3');await page.locator('.doc-line').nth(1).waitFor();
+    assert.deepEqual(errors,[]);
+    console.log('PASS: onboarding, client, notes/réutilisation, pièces originales/versionnées, équipe, packs, acceptation, planning, thème, menu, journal, persistance après redémarrage; 0 erreur JS');
+  } finally {
+    if(browser)await browser.close();
+    await driver.close();
+    rmSync(dir,{recursive:true,force:true});
+  }
+})().catch(e=>{console.error(e);process.exitCode=1;});

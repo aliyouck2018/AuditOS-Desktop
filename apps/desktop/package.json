@@ -1,7 +1,7 @@
 {
   "name": "auditos-desktop",
-  "version": "0.2.0",
-  "description": "AuditOS M1 Foundation developer preview",
+  "version": "0.3.0",
+  "description": "AuditOS M2 Clients and missions developer preview",
   "scripts": {
     "dev": "vite --host 127.0.0.1",
     "build": "tsc --noEmit && vite build",

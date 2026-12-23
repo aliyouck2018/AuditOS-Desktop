@@ -5,6 +5,10 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 use uuid::Uuid;
 use zeroize::Zeroizing;
+mod documents;
+pub use documents::{Document, DocumentContent, DocumentInput, PermanentVersion};
+mod service;
+pub use service::{LocalService, Request};
 
 type Result<T> = std::result::Result<T, String>;
 fn db<T>(r: rusqlite::Result<T>) -> Result<T> {
@@ -252,9 +256,10 @@ impl Repository {
                 params![actor, firm, profile.cabinet.actor],
             ))?;
             Self::event(&tx, &firm, &actor, None, "firm_initialized", &firm)?;
-            db(tx.execute_batch("PRAGMA user_version=1;"))?;
+            db(tx.execute_batch(include_str!("../migrations/002_documents.sql")))?;
+            db(tx.execute_batch("PRAGMA user_version=2;"))?;
             db(tx.commit())?;
-        } else if version != 1 {
+        } else if version != 1 && version != 2 {
             return Err("BUSINESS_SCHEMA_UNSUPPORTED".into());
         }
         let count: i64 = db(conn.query_row("SELECT count(*) FROM firm", [], |r| r.get(0)))?;
@@ -262,6 +267,12 @@ impl Repository {
             return Err("BUSINESS_PROFILE_MISMATCH".into());
         }
         let (firm_id,actor_id):(String,String)=conn.query_row("SELECT f.id,a.id FROM firm f JOIN actor a ON a.firm_id=f.id WHERE f.legal_name=? AND f.country=? AND f.currency=? AND f.profile_actor=? AND a.role='local_admin' AND a.active=1 AND a.display_name=f.profile_actor",params![profile.cabinet.name,profile.cabinet.country,profile.cabinet.currency,profile.cabinet.actor],|r|Ok((r.get(0)?,r.get(1)?))).map_err(|_|"BUSINESS_PROFILE_MISMATCH")?;
+        if version == 1 {
+            let tx = db(conn.transaction())?;
+            db(tx.execute_batch(include_str!("../migrations/002_documents.sql")))?;
+            db(tx.execute_batch("PRAGMA user_version=2;"))?;
+            db(tx.commit())?;
+        }
         Ok(Self {
             conn,
             firm_id,
@@ -320,6 +331,7 @@ impl Repository {
     }
     pub fn add_client(&mut self, input: ClientInput) -> Result<String> {
         self.write()?;
+        self.registry_room("client")?;
         let code = text(&input.code, 40, true)?;
         let name = text(&input.name, 180, true)?;
         let identifier = text(&input.identifier, 100, false)?;
@@ -367,6 +379,7 @@ impl Repository {
     }
     pub fn add_actor(&mut self, name: &str, role: &str) -> Result<String> {
         self.write()?;
+        self.registry_room("actor")?;
         let name = text(name, 120, true)?;
         if !["associate", "manager", "auditor", "read_only"].contains(&role) {
             return Err("BUSINESS_ROLE_INVALID".into());
@@ -390,6 +403,7 @@ impl Repository {
     }
     pub fn create_mission(&mut self, input: MissionInput) -> Result<String> {
         self.write()?;
+        self.registry_room("mission")?;
         ensure_pack(&self.edition, &input.pack)?;
         let reference = text(&input.reference, 60, true)?;
         let mandate = text(&input.mandate, 100, true)?;
@@ -587,9 +601,32 @@ impl Repository {
         }))?;
         db(rows.collect())
     }
+    fn registry_room(&self, table: &str) -> Result<()> {
+        // Only invoked with fixed internal table names.
+        let n: i64 = db(self.conn.query_row(
+            &format!("SELECT count(*) FROM {table} WHERE firm_id=?"),
+            [&self.firm_id],
+            |r| r.get(0),
+        ))?;
+        if n >= 2000 {
+            return Err("BUSINESS_REGISTRY_LIMIT".into());
+        }
+        Ok(())
+    }
     pub fn snapshot(&self) -> Result<Snapshot> {
         // Cabinet-wide registry is restricted to the local owner for M2.
         self.write()?;
+        for table in ["client", "mission", "actor"] {
+            // Table names are a fixed internal allowlist, not IPC data.
+            let n: i64 = db(self.conn.query_row(
+                &format!("SELECT count(*) FROM {table} WHERE firm_id=?"),
+                [&self.firm_id],
+                |r| r.get(0),
+            ))?;
+            if n > 2000 {
+                return Err("BUSINESS_REGISTRY_LIMIT".into());
+            }
+        }
         let mut s=db(self.conn.prepare("SELECT c.id,c.client_code,c.legal_name,c.identifier,c.jurisdiction,c.sector,p.version,p.notes FROM client c JOIN permanent_file p ON c.firm_id=p.firm_id AND c.id=p.client_id WHERE c.firm_id=? AND p.version=(SELECT max(p2.version) FROM permanent_file p2 WHERE p2.firm_id=c.firm_id AND p2.client_id=c.id) ORDER BY c.legal_name,c.id"))?;
         let clients = db(db(s.query_map([&self.firm_id], |r| {
             Ok(Client {
@@ -644,6 +681,60 @@ impl Repository {
             local_actor_id: self.actor_id.clone(),
             cipher_version: self.cipher_version.clone(),
         })
+    }
+    pub fn members(&self, mission: &str) -> Result<Vec<Actor>> {
+        self.member(mission)?;
+        let mut q=db(self.conn.prepare("SELECT a.id,a.display_name,a.role,a.active FROM actor a JOIN mission_member mm ON mm.firm_id=a.firm_id AND mm.actor_id=a.id WHERE mm.firm_id=? AND mm.mission_id=? ORDER BY a.display_name"))?;
+        let rows = db(q.query_map(params![self.firm_id, mission], |r| {
+            Ok(Actor {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                role: r.get(2)?,
+                active: r.get(3)?,
+            })
+        }))?;
+        db(rows.collect())
+    }
+    pub fn set_actor_active(&mut self, actor: &str, active: bool) -> Result<()> {
+        self.write()?;
+        let role: String = self
+            .conn
+            .query_row(
+                "SELECT role FROM actor WHERE firm_id=? AND id=?",
+                params![self.firm_id, actor],
+                |r| r.get(0),
+            )
+            .map_err(|_| "BUSINESS_ACCESS_DENIED")?;
+        if role == "local_admin" {
+            return Err("BUSINESS_LAST_ADMIN".into());
+        }
+        if !active {
+            let assigned:bool=db(self.conn.query_row("SELECT EXISTS(SELECT 1 FROM mission_member mm JOIN mission m ON m.firm_id=mm.firm_id AND m.id=mm.mission_id WHERE mm.firm_id=? AND mm.actor_id=? AND m.state IN ('draft','active'))",params![self.firm_id,actor],|r|r.get(0)))?;
+            if assigned {
+                return Err("BUSINESS_ACTOR_ASSIGNED".into());
+            }
+        }
+        let tx = db(self.conn.transaction())?;
+        let n = db(tx.execute(
+            "UPDATE actor SET active=? WHERE firm_id=? AND id=? AND active<>?",
+            params![active, self.firm_id, actor, active],
+        ))?;
+        if n == 1 {
+            Self::event(
+                &tx,
+                &self.firm_id,
+                &self.actor_id,
+                None,
+                if active {
+                    "actor_reactivated"
+                } else {
+                    "actor_deactivated"
+                },
+                actor,
+            )?;
+        }
+        db(tx.commit())?;
+        Ok(())
     }
     pub fn events(&self) -> Result<Vec<Event>> {
         self.write()?;

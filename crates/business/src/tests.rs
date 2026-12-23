@@ -199,3 +199,199 @@ fn wrong_profile_refused_and_key_separation() {
     assert_ne!(*derive_key(&[7; 32]), [7; 32]);
     assert_eq!(*derive_key(&[7; 32]), *derive_key(&[7; 32]));
 }
+
+#[test]
+fn document_versions_are_encrypted_scoped_and_immutable() {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let (dir, mut r) = setup();
+    let c = r.add_client(client()).unwrap();
+    let mut other = client();
+    other.code = "OTHER".into();
+    let d = r.add_client(other).unwrap();
+    let first = b"%PDF-1.7\nfixture-original-unique-12345";
+    let doc_input = DocumentInput {
+        file_name: "statuts.pdf".into(),
+        content_base64: STANDARD.encode(first),
+        series_id: None,
+    };
+    let first_id = r.add_document(&c, doc_input.clone()).unwrap();
+    let meta = r.documents(&c).unwrap();
+    let series = meta[0].series_id.clone();
+    let second = DocumentInput {
+        file_name: "statuts-v2.pdf".into(),
+        content_base64: STANDARD.encode(b"%PDF-1.7\nfixture-revised"),
+        series_id: Some(series.clone()),
+    };
+    assert!(r.add_document(&d, second.clone()).is_err());
+    let second_id = r.add_document(&c, second.clone()).unwrap();
+    assert_ne!(first_id, second_id);
+    assert!(r.add_document(&c, second).is_err());
+    assert_eq!(r.documents(&c).unwrap().len(), 2);
+    assert!(r.document_content(&d, &first_id).is_err());
+    assert_eq!(
+        STANDARD
+            .decode(r.document_content(&c, &first_id).unwrap().content_base64)
+            .unwrap(),
+        first
+    );
+    let mut invalid = doc_input.clone();
+    invalid.file_name = "../x.pdf".into();
+    assert!(r.add_document(&c, invalid).is_err());
+    let mut invalid = doc_input;
+    invalid.file_name = "wrong.png".into();
+    assert!(r.add_document(&c, invalid).is_err());
+    let invalid = DocumentInput {
+        file_name: "too-large.pdf".into(),
+        content_base64: "A".repeat(7_000_000),
+        series_id: None,
+    };
+    assert!(r.add_document(&c, invalid).is_err());
+    assert!(r
+        .conn
+        .execute("DELETE FROM permanent_document", [])
+        .is_err());
+    drop(r);
+    let bytes = std::fs::read(dir.path().join("business.db")).unwrap();
+    assert!(!bytes.windows(first.len()).any(|w| w == first));
+    let mut r = Repository::open(
+        &dir.path().join("business.db"),
+        &derive_key(&[7; 32]),
+        &profile(),
+    )
+    .unwrap();
+    assert_eq!(
+        STANDARD
+            .decode(r.document_content(&c, &first_id).unwrap().content_base64)
+            .unwrap(),
+        first
+    );
+}
+#[test]
+fn permanent_history_reuse_and_actor_lifecycle() {
+    let (_d, mut r) = setup();
+    let c = r.add_client(client()).unwrap();
+    let local = r.actor_id.clone();
+    r.add_permanent_version(&c, "Nouveau").unwrap();
+    assert_eq!(r.reuse_permanent_version(&c, 1).unwrap(), 3);
+    let h = r.permanent_history(&c).unwrap();
+    assert_eq!(h.len(), 3);
+    assert_eq!(h[0].notes, h[2].notes);
+    assert!(r
+        .conn
+        .execute("UPDATE permanent_file SET notes='x'", [])
+        .is_err());
+    assert_eq!(
+        r.set_actor_active(&local, false).unwrap_err(),
+        "BUSINESS_LAST_ADMIN"
+    );
+    let a = r.add_actor("Fictif", "manager").unwrap();
+    r.set_actor_active(&a, false).unwrap();
+    assert!(
+        !r.snapshot()
+            .unwrap()
+            .actors
+            .iter()
+            .find(|v| v.id == a)
+            .unwrap()
+            .active
+    );
+    let mut m = mission(c, a.clone());
+    assert!(r.create_mission(m.clone()).is_err());
+    r.set_actor_active(&a, true).unwrap();
+    m.member_ids = vec![a.clone()];
+    let mid = r.create_mission(m).unwrap();
+    assert!(r.members(&mid).unwrap().iter().any(|v| v.id == a));
+    assert_eq!(
+        r.set_actor_active(&a, false).unwrap_err(),
+        "BUSINESS_ACTOR_ASSIGNED"
+    );
+}
+#[test]
+fn migration_from_real_v1_preserves_rows() {
+    let (d, r) = setup();
+    let file = d.path().join("business.db");
+    // Remove only v2 objects within a temporary fixture to recreate a v1 schema.
+    r.conn.execute_batch("DROP TRIGGER permanent_document_no_update; DROP TRIGGER permanent_document_no_delete; DROP TABLE permanent_document; DROP TRIGGER permanent_note_no_update; DROP TRIGGER permanent_note_no_delete; PRAGMA user_version=1;").unwrap();
+    drop(r);
+    // Write encrypted legacy rows directly, as the prior version did.
+    let conn = Connection::open(&file).unwrap();
+    conn.execute_batch(&format!(
+        "PRAGMA key=\"x'{}'\"; PRAGMA foreign_keys=ON;",
+        hex::encode(derive_key(&[7; 32]).as_ref())
+    ))
+    .unwrap();
+    let (firm, actor): (String, String) = conn
+        .query_row(
+            "SELECT f.id,a.id FROM firm f JOIN actor a ON f.id=a.firm_id",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    conn.execute("INSERT INTO client(id,firm_id,client_code,legal_name,identifier,jurisdiction,sector,created_by) VALUES('legacy',?,'V1','Client legacy','','CM','Services',?)",params![firm,actor]).unwrap();
+    conn.execute("INSERT INTO permanent_file(id,firm_id,client_id,version,notes,created_by) VALUES('legacy-notes',?,'legacy',1,'Notes V1',?)",params![firm,actor]).unwrap();
+    drop(conn);
+    let mut r = Repository::open(&file, &derive_key(&[7; 32]), &profile()).unwrap();
+    assert_eq!(r.snapshot().unwrap().clients[0].notes, "Notes V1");
+    assert_eq!(
+        r.conn
+            .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        2
+    );
+    assert_eq!(r.add_permanent_version("legacy", "Notes V2").unwrap(), 2);
+}
+#[test]
+fn native_service_contract_requires_profile_and_rejects_untrusted_fields() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("foundation-profile-v1.enc");
+    let master = [9; 32];
+    let lease = auditos_foundation::ProfileLease::acquire(&p).unwrap();
+    let mut service = LocalService::new(
+        lease,
+        auditos_foundation::Store::new(p.clone(), master, Edition::Standard),
+        &master,
+    )
+    .unwrap();
+    assert_eq!(
+        service.execute(Request::Snapshot {}).unwrap_err(),
+        "PROFILE_REQUIRED"
+    );
+    assert!(
+        serde_json::from_str::<Request>(r#"{"action":"snapshot","key":"BAD","path":"x"}"#).is_err()
+    );
+    service.initialize_profile(profile().cabinet).unwrap();
+    let first = service.execute(Request::Snapshot {}).unwrap();
+    assert!(first["clients"].as_array().unwrap().is_empty());
+    let req: Request =
+        serde_json::from_value(serde_json::json!({"action":"add_client","input":client()}))
+            .unwrap();
+    let id = service.execute(req).unwrap();
+    let req: Request =
+        serde_json::from_value(serde_json::json!({"action":"permanent_history","clientId":id}))
+            .unwrap();
+    assert_eq!(service.execute(req).unwrap().as_array().unwrap().len(), 1);
+    drop(service);
+    let lease = auditos_foundation::ProfileLease::acquire(&p).unwrap();
+    let mut service = LocalService::new(
+        lease,
+        auditos_foundation::Store::new(p.clone(), master, Edition::Standard),
+        &master,
+    )
+    .unwrap();
+    assert_eq!(
+        service.execute(Request::Snapshot {}).unwrap()["clients"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    drop(service);
+    std::fs::remove_file(&p).unwrap();
+    let lease = auditos_foundation::ProfileLease::acquire(&p).unwrap();
+    assert!(LocalService::new(
+        lease,
+        auditos_foundation::Store::new(p, master, Edition::Standard),
+        &master
+    )
+    .is_err());
+}

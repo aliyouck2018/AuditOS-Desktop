@@ -1,0 +1,72 @@
+import type {Pack} from './domain';
+export interface Client{ id:string;code:string;name:string;identifier:string;jurisdiction:string;sector:string;permanentVersion:number;notes:string }
+export interface Actor{id:string;name:string;role:'local_admin'|'associate'|'manager'|'auditor'|'read_only';active:boolean}
+export interface Mission{id:string;clientId:string;clientName:string;reference:string;missionType:'cac'|'contractual';mandate:string;periodStart:string;periodEnd:string;currency:string;pack:Pack;state:'draft'|'active'|'declined';dueDate:string;leadActorId:string;packVersion:string;methodologyVersion:string}
+export interface Decision{independence:'clear'|'issue';conflict:'clear'|'issue';decision:'accept'|'decline';rationale:string;reviewerActorId:string;decidedAt:string}
+export interface Task{id:string;title:string;dueDate:string;assigneeId:string;estimatedMinutes:number;status:'todo'|'done'}
+export interface Snapshot{clients:Client[];missions:Mission[];actors:Actor[];localActorId:string;cipherVersion:string}
+export interface MissionDetail{members:Actor[];decision:Decision|null;tasks:Task[]}
+export interface PermanentVersion{version:number;notes:string;createdAt:string}
+export interface PermanentDocument{id:string;seriesId:string;version:number;fileName:string;mime:string;sha256:string;byteSize:number;createdAt:string}
+export interface DocumentContent{fileName:string;mime:string;sha256:string;contentBase64:string}
+export interface JournalEvent{seq:number;action:string;targetId:string;missionId:string|null;actorId:string;occurredAt:string}
+type ClientInput=Pick<Client,'code'|'name'|'identifier'|'jurisdiction'|'sector'|'notes'>;
+type MissionInput=Pick<Mission,'clientId'|'reference'|'missionType'|'mandate'|'periodStart'|'periodEnd'|'currency'|'pack'|'dueDate'|'leadActorId'>&{memberIds:string[]};
+type DecisionInput=Pick<Decision,'independence'|'conflict'|'decision'|'rationale'>;
+type TaskInput=Pick<Task,'title'|'dueDate'|'assigneeId'|'estimatedMinutes'>;
+export type BusinessRequest=
+ {action:'snapshot'}|{action:'add_client';input:ClientInput}|{action:'permanent_history';clientId:string}|
+ {action:'add_permanent_version';clientId:string;notes:string}|{action:'reuse_permanent_version';clientId:string;version:number}|
+ {action:'documents';clientId:string}|{action:'add_document';clientId:string;input:{fileName:string;contentBase64:string;seriesId:string|null}}|
+ {action:'document_content';clientId:string;documentId:string}|{action:'add_actor';name:string;role:string}|{action:'set_actor_active';actorId:string;active:boolean}|
+ {action:'create_mission';input:MissionInput}|{action:'mission_detail';missionId:string}|{action:'decide';missionId:string;input:DecisionInput}|
+ {action:'add_task';missionId:string;input:TaskInput}|{action:'complete_task';missionId:string;taskId:string}|{action:'events'};
+export async function business<T>(request:BusinessRequest):Promise<T>{
+ const invoke=window.__TAURI__?.core?.invoke;
+ if(!invoke)throw 'BUSINESS_NATIVE_REQUIRED';
+ return invoke<T>('business_dispatch',{request});
+}
+const errors:Record<string,string>={
+ BUSINESS_NATIVE_REQUIRED:'Le moteur métier exige l’application native AuditOS. Cette page web ne stocke aucune donnée.',
+ BUSINESS_CONSTRAINT:'Cette référence existe déjà, ou une relation requise n’est pas valide.',
+ BUSINESS_INVALID_FIELD:'Vérifiez les champs obligatoires et leurs longueurs.',
+ BUSINESS_INVALID_DATE:'Date non valide.',BUSINESS_PERIOD_INVALID:'Vérifiez les dates et l’échéance de la mission.',
+ BUSINESS_CURRENCY_INVALID:'La devise doit correspondre à la juridiction du client.',
+ BUSINESS_COUNTRY_INVALID:'Juridiction non prise en charge.',
+ BUSINESS_ACCESS_DENIED:'Accès refusé à ce dossier ou à cette action.',
+ BUSINESS_ACCEPTANCE_BLOCKED:'Acceptation bloquée : indépendance ou conflit d’intérêts à résoudre.',
+ BUSINESS_MISSION_NOT_ACTIVE:'La mission doit être acceptée avant la planification.',
+ BUSINESS_MISSION_NOT_DRAFT:'La décision a déjà été enregistrée.',
+ BUSINESS_ACTOR_INVALID:'Collaborateur inactif ou introuvable.',
+ BUSINESS_ACTOR_ASSIGNED:'Ce collaborateur reste affecté à une mission active ou en brouillon.',
+ BUSINESS_LAST_ADMIN:'L’administrateur local ne peut pas être désactivé.',
+ BUSINESS_ROLE_INVALID:'Rôle non autorisé pour cette action.',
+ BUSINESS_DOCUMENT_SIZE:'Le fichier doit peser entre 1 octet et 5 Mio.',
+ BUSINESS_DOCUMENT_NAME:'Nom de fichier non autorisé.',
+ BUSINESS_DOCUMENT_TYPE:'Seuls les PDF, PNG et JPEG dont la signature correspond à l’extension sont acceptés.',
+ BUSINESS_DOCUMENT_DUPLICATE:'Le contenu est identique à la dernière version.',
+ BUSINESS_DOCUMENT_INTEGRITY:'Empreinte incorrecte. Aucun téléchargement effectué.',
+ BUSINESS_DB_AUTHENTICATION_FAILED:'Base métier illisible. Aucune réinitialisation automatique.',
+ BUSINESS_PROFILE_MISSING:'La base métier existe mais son profil est absent. Aucune réinitialisation.',
+ BUSINESS_REGISTRY_LIMIT:'Limite du registre atteinte dans cette version de développement.',
+ BUSINESS_DB_ERROR:'Opération impossible dans la base métier. Aucune confirmation d’enregistrement.',
+ SQLCIPHER_REQUIRED:'Le moteur SQLCipher n’est pas disponible.',
+ PACK_NOT_ENTITLED:'Ce pack nécessite une licence Enterprise.',
+ BUSINESS_SCHEMA_UNSUPPORTED:'Version de base non prise en charge.',
+ BUSINESS_PROFILE_MISMATCH:'Le profil ne correspond pas à la base métier.',
+};
+export const businessError=(e:unknown)=>errors[String(e)]??String(e);
+export const roleLabel=(r:string)=>({local_admin:'Administrateur local',associate:'Associé',manager:'Chef de mission',auditor:'Auditeur',read_only:'Lecture seule'}[r]??r);
+export const stateLabel=(s:string)=>({draft:'Brouillon',active:'Active',declined:'Refusée'}[s]??s);
+export function dateLabel(s:string){return /^\d{4}-\d{2}-\d{2}$/.test(s)?s.split('-').reverse().join('/'):s}
+export async function fileBase64(f:File):Promise<string>{
+ if(f.size===0||f.size>5*1024*1024)throw 'BUSINESS_DOCUMENT_SIZE';
+ const a=new Uint8Array(await f.arrayBuffer());let str='';
+ for(let i=0;i<a.length;i+=8192)str+=String.fromCharCode(...a.subarray(i,i+8192));
+ return btoa(str);
+}
+export function downloadDocument(doc:DocumentContent){
+ const bytes=Uint8Array.from(atob(doc.contentBase64),c=>c.charCodeAt(0));
+ const url=URL.createObjectURL(new Blob([bytes],{type:'application/octet-stream'}));
+ const a=document.createElement('a');a.href=url;a.download=doc.fileName;a.rel='noopener';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+}
