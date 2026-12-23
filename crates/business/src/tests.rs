@@ -312,7 +312,7 @@ fn migration_from_real_v1_preserves_rows() {
     let (d, r) = setup();
     let file = d.path().join("business.db");
     // Remove only v2 objects within a temporary fixture to recreate a v1 schema.
-    r.conn.execute_batch("DROP TRIGGER permanent_document_no_update; DROP TRIGGER permanent_document_no_delete; DROP TABLE permanent_document; DROP TRIGGER permanent_note_no_update; DROP TRIGGER permanent_note_no_delete; PRAGMA user_version=1;").unwrap();
+    r.conn.execute_batch("DROP TABLE import_entry; DROP TABLE import_dataset; DROP TABLE import_profile; DROP TRIGGER permanent_document_no_update; DROP TRIGGER permanent_document_no_delete; DROP TABLE permanent_document; DROP TRIGGER permanent_note_no_update; DROP TRIGGER permanent_note_no_delete; PRAGMA user_version=1;").unwrap();
     drop(r);
     // Write encrypted legacy rows directly, as the prior version did.
     let conn = Connection::open(&file).unwrap();
@@ -337,7 +337,7 @@ fn migration_from_real_v1_preserves_rows() {
         r.conn
             .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
             .unwrap(),
-        2
+        3
     );
     assert_eq!(r.add_permanent_version("legacy", "Notes V2").unwrap(), 2);
 }
@@ -530,5 +530,235 @@ fn existing_development_m2_database_adopted_with_existing_identity() {
     assert_eq!(
         store.load().unwrap().unwrap().business_binding.unwrap().id,
         identity
+    );
+}
+
+fn import_format() -> ImportFormat {
+    ImportFormat {
+        header_row: 3,
+        delimiter: ";".into(),
+        encoding: "utf-8".into(),
+        sheet: None,
+    }
+}
+fn import_spec() -> ImportSpec {
+    ImportSpec {
+        format: import_format(),
+        account: 0,
+        date: 1,
+        label: Some(2),
+        mode: "dc".into(),
+        debit: Some(3),
+        credit: Some(4),
+        amount: None,
+        direction: None,
+        decimal_separator: ",".into(),
+        group_separator: "".into(),
+        date_format: "dmy".into(),
+        scale: 0,
+    }
+}
+fn import_source(name: &str, bytes: &[u8]) -> ImportSource {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    ImportSource {
+        file_name: name.into(),
+        content_base64: STANDARD.encode(bytes),
+    }
+}
+const CSV_GL:&[u8]=b"\xef\xbb\xbfCabinet fictif\nExercice 2026\nCompte;Date;Libelle;Debit;Credit\n001;01/01/2026;VENTE-FICTIVE-M34;9007199254740993;\n701;01/01/2026;VENTE-FICTIVE-M34;;9007199254740993\n";
+fn active_import_mission(r: &mut Repository) -> String {
+    let c = r.add_client(client()).unwrap();
+    let m = r.create_mission(mission(c, r.actor_id.clone())).unwrap();
+    r.decide(
+        &m,
+        DecisionInput {
+            independence: "clear".into(),
+            conflict: "clear".into(),
+            decision: "accept".into(),
+            rationale: "Tests fictifs".into(),
+        },
+    )
+    .unwrap();
+    m
+}
+#[test]
+fn import_exact_atomic_encrypted_and_paged() {
+    let (d, mut r) = setup();
+    let m = active_import_mission(&mut r);
+    let src = || import_source("gl.csv", CSV_GL);
+    let inspect = r.inspect_import(&m, src(), import_format()).unwrap();
+    assert_eq!(inspect["headers"][0], "Compte");
+    assert_eq!(inspect["headerCandidates"][2]["row"], 3);
+    let report = r.analyze_import(&m, src(), import_spec()).unwrap();
+    assert_eq!(report["debitMinor"], "9007199254740993");
+    assert_eq!(report["status"], "validated_unreconciled");
+    assert_eq!(
+        r.commit_import(&m, src(), import_spec(), "bad", "Balance absente")
+            .unwrap_err(),
+        "IMPORT_SOURCE_CHANGED"
+    );
+    let sha = report["sha256"].as_str().unwrap();
+    let p = r
+        .save_import_profile(&m, "Fictif", src(), import_spec())
+        .unwrap();
+    assert_eq!(r.import_profiles(&m).unwrap()[0]["id"], p);
+    let ds = r
+        .commit_import(&m, src(), import_spec(), sha, "Balance absente")
+        .unwrap();
+    assert!(r
+        .commit_import(&m, src(), import_spec(), sha, "Balance absente")
+        .is_err());
+    assert_eq!(r.import_datasets(&m).unwrap().as_array().unwrap().len(), 1);
+    let page = r.import_page(&m, &ds, "001", 0, 50).unwrap();
+    assert_eq!(page["total"], 1);
+    assert_eq!(page["rows"][0]["account"], "001");
+    assert_eq!(
+        r.import_page(&m, &ds, "", 1, 1).unwrap()["rows"][0]["sourceRow"],
+        5
+    );
+    assert!(r.import_page("other", &ds, "", 0, 50).is_err());
+    assert!(r
+        .conn
+        .execute("UPDATE import_entry SET account='fake'", [])
+        .is_err());
+    assert!(r.conn.execute("DELETE FROM import_dataset", []).is_err());
+    assert_eq!(
+        r.import_original(&m, &ds).unwrap()["contentBase64"],
+        src().content_base64
+    );
+    drop(r);
+    let raw = std::fs::read(d.path().join("business.db")).unwrap();
+    assert!(!raw
+        .windows(b"VENTE-FICTIVE-M34".len())
+        .any(|w| w == b"VENTE-FICTIVE-M34"));
+    let r = Repository::open(
+        &d.path().join("business.db"),
+        &derive_key(&[7; 32]),
+        &profile(),
+    )
+    .unwrap();
+    assert_eq!(r.import_page(&m, &ds, "", 0, 50).unwrap()["total"], 2);
+}
+#[test]
+fn import_rejects_invalid_and_draft() {
+    let (_d, mut r) = setup();
+    let m = active_import_mission(&mut r);
+    let bad=b"Cabinet\nExercice\nCompte;Date;Libelle;Debit;Credit\n001;31/02/2026;Erreur;1;\n701;01/01/2026;Erreur;1;1\n";
+    let src = || import_source("invalid.csv", bad);
+    let a = r.analyze_import(&m, src(), import_spec()).unwrap();
+    assert_eq!(a["invalidRecords"], 2);
+    assert_eq!(a["status"], "blocked");
+    assert!(r
+        .commit_import(
+            &m,
+            src(),
+            import_spec(),
+            a["sha256"].as_str().unwrap(),
+            "test"
+        )
+        .is_err());
+    assert!(r
+        .import_datasets(&m)
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .is_empty());
+    let malformed = b"A\nB\nCompte;Date;Libelle;Debit;Credit\n001;01/01/2026;\"non termine;1;";
+    assert!(r
+        .analyze_import(&m, import_source("bad.csv", malformed), import_spec())
+        .is_err());
+    let mut c = client();
+    c.code = "SECOND".into();
+    let c = r.add_client(c).unwrap();
+    let mut mi = mission(c, r.actor_id.clone());
+    mi.reference = "DRAFT".into();
+    let draft = r.create_mission(mi).unwrap();
+    assert_eq!(
+        r.inspect_import(&draft, src(), import_format())
+            .unwrap_err(),
+        "BUSINESS_MISSION_NOT_ACTIVE"
+    );
+}
+#[test]
+fn import_signed_and_direction_exact() {
+    let (_d, mut r) = setup();
+    let m = active_import_mission(&mut r);
+    let mut s = import_spec();
+    s.mode = "signed".into();
+    s.debit = None;
+    s.credit = None;
+    s.amount = Some(3);
+    let data=b"Cabinet\nExercice\nCompte;Date;Libelle;Montant\n001;01/01/2026;A;1 000\n701;01/01/2026;B;-1 000\n";
+    s.group_separator = " ".into();
+    assert_eq!(
+        r.analyze_import(&m, import_source("signed.csv", data), s.clone())
+            .unwrap()["debitMinor"],
+        "1000"
+    );
+    s.mode = "direction".into();
+    s.direction = Some(4);
+    let data=b"Cabinet\nExercice\nCompte;Date;Libelle;Montant;Sens\n001;01/01/2026;A;1 000;D\n701;01/01/2026;B;1 000;C\n";
+    assert_eq!(
+        r.analyze_import(&m, import_source("direction.csv", data), s)
+            .unwrap()["status"],
+        "validated_unreconciled"
+    );
+}
+#[test]
+fn import_xlsx_sheet_and_raw_exact_values() {
+    use std::io::{Cursor, Write};
+    let (_d, mut r) = setup();
+    let m = active_import_mission(&mut r);
+    let mut z = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let options = zip::write::SimpleFileOptions::default();
+    let wb = r#"<workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Notes" r:id="r1"/><sheet name="GL" r:id="r2"/></sheets></workbook>"#;
+    let rel = r#"<Relationships><Relationship Id="r1" Type="x/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="r2" Type="x/worksheet" Target="worksheets/sheet2.xml"/></Relationships>"#;
+    let sheet = r#"<worksheet><sheetData><row r="3"><c r="A3" t="inlineStr"><is><t>Compte</t></is></c><c r="B3" t="inlineStr"><is><t>Date</t></is></c><c r="C3" t="inlineStr"><is><t>Libelle</t></is></c><c r="D3" t="inlineStr"><is><t>Debit</t></is></c><c r="E3" t="inlineStr"><is><t>Credit</t></is></c></row><row r="4"><c r="A4" t="inlineStr"><is><t>001</t></is></c><c r="B4"><v>46023</v></c><c r="D4"><v>9007199254740993</v></c></row><row r="5"><c r="A5" t="inlineStr"><is><t>701</t></is></c><c r="B5"><v>46023</v></c><c r="E5"><v>9007199254740993</v></c></row></sheetData></worksheet>"#;
+    for (name, body) in [
+        ("xl/workbook.xml", wb),
+        ("xl/_rels/workbook.xml.rels", rel),
+        ("xl/worksheets/sheet1.xml", "<worksheet/>"),
+        ("xl/worksheets/sheet2.xml", sheet),
+    ] {
+        z.start_file(name, options).unwrap();
+        z.write_all(body.as_bytes()).unwrap();
+    }
+    let bytes = z.finish().unwrap().into_inner();
+    let mut s = import_spec();
+    s.format.sheet = Some("GL".into());
+    s.date_format = "excel".into();
+    let a = r
+        .analyze_import(&m, import_source("test.xlsx", &bytes), s)
+        .unwrap();
+    assert_eq!(a["status"], "validated_unreconciled");
+    assert_eq!(a["debitMinor"], "9007199254740993");
+    assert_eq!(a["preview"][0]["account"], "001");
+    assert_eq!(a["preview"][0]["date"], "2026-01-01");
+}
+#[test]
+fn migration_v2_to_v3_preserves_client_and_documents() {
+    let (d, mut r) = setup();
+    let c = r.add_client(client()).unwrap();
+    r.conn.execute_batch("DROP TABLE import_entry; DROP TABLE import_dataset; DROP TABLE import_profile; PRAGMA user_version=2;").unwrap();
+    drop(r);
+    let r = Repository::open(
+        &d.path().join("business.db"),
+        &derive_key(&[7; 32]),
+        &profile(),
+    )
+    .unwrap();
+    assert_eq!(r.snapshot().unwrap().clients[0].id, c);
+    assert_eq!(
+        r.conn
+            .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        3
+    );
+    assert_eq!(
+        r.conn
+            .query_row("SELECT count(*) FROM import_dataset", [], |r| r
+                .get::<_, i64>(0))
+            .unwrap(),
+        0
     );
 }

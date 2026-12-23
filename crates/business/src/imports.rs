@@ -1,0 +1,945 @@
+use super::*;
+use base64::{engine::general_purpose::STANDARD, Engine};
+use roxmltree::{Document, Node};
+use sha2::Digest;
+use std::{
+    collections::{BTreeMap, HashSet},
+    io::{Cursor, Read},
+};
+use zip::ZipArchive;
+const MAX_BYTES: usize = 16 * 1024 * 1024;
+const MAX_XML: usize = 64 * 1024 * 1024;
+const MAX_ROWS: usize = 250_000;
+const MAX_COLS: usize = 128;
+const RULE: &str = "gl-native-v1";
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ImportSource {
+    pub file_name: String,
+    pub content_base64: String,
+}
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ImportFormat {
+    pub header_row: usize,
+    pub delimiter: String,
+    pub encoding: String,
+    pub sheet: Option<String>,
+}
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ImportSpec {
+    pub format: ImportFormat,
+    pub account: usize,
+    pub date: usize,
+    pub label: Option<usize>,
+    pub mode: String,
+    pub debit: Option<usize>,
+    pub credit: Option<usize>,
+    pub amount: Option<usize>,
+    pub direction: Option<usize>,
+    pub decimal_separator: String,
+    pub group_separator: String,
+    pub date_format: String,
+    pub scale: u32,
+}
+#[derive(Clone)]
+struct Raw {
+    row: usize,
+    cells: Vec<String>,
+    formula: HashSet<usize>,
+    numeric: HashSet<usize>,
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Entry {
+    source_row: usize,
+    account: String,
+    date: String,
+    label: String,
+    debit_minor: String,
+    credit_minor: String,
+}
+struct Parsed {
+    candidates: Vec<serde_json::Value>,
+    headers: Vec<String>,
+    rows: Vec<Raw>,
+    sheets: Vec<String>,
+    kind: String,
+    epoch1904: bool,
+}
+fn err<T>(s: &str) -> Result<T> {
+    Err(s.into())
+}
+fn source(input: ImportSource) -> Result<(String, Zeroizing<Vec<u8>>, String)> {
+    let name = text(&input.file_name, 180, true)?;
+    if name
+        .chars()
+        .any(|c| c.is_control() || "/\\:*?<>|".contains(c))
+    {
+        return err("IMPORT_FILE_NAME");
+    }
+    let kind = if name.to_ascii_lowercase().ends_with(".csv") {
+        "csv"
+    } else if name.to_ascii_lowercase().ends_with(".xlsx") {
+        "xlsx"
+    } else {
+        return err("IMPORT_FILE_TYPE");
+    };
+    if input.content_base64.len() > (MAX_BYTES + 2) / 3 * 4 {
+        return err("IMPORT_SIZE");
+    }
+    let encoded = Zeroizing::new(input.content_base64);
+    let bytes = Zeroizing::new(
+        STANDARD
+            .decode(encoded.as_bytes())
+            .map_err(|_| "IMPORT_ENCODING")?,
+    );
+    if bytes.is_empty() || bytes.len() > MAX_BYTES {
+        return err("IMPORT_SIZE");
+    }
+    Ok((name, bytes, kind.into()))
+}
+fn hash(bytes: &[u8]) -> String {
+    hex::encode(sha2::Sha256::digest(bytes))
+}
+fn xml_file(z: &mut ZipArchive<Cursor<&[u8]>>, name: &str, budget: &mut usize) -> Result<String> {
+    let mut f = z.by_name(name).map_err(|_| "IMPORT_XLSX_STRUCTURE")?;
+    if f.size() > *budget as u64 {
+        return err("IMPORT_XLSX_LIMIT");
+    }
+    let mut s = String::new();
+    f.by_ref()
+        .take((*budget + 1) as u64)
+        .read_to_string(&mut s)
+        .map_err(|_| "IMPORT_XLSX_XML")?;
+    if s.len() > *budget || s.contains("<!DOCTYPE") || s.contains("<!ENTITY") {
+        return err("IMPORT_XLSX_LIMIT");
+    }
+    *budget -= s.len();
+    Ok(s)
+}
+fn tag(n: Node, name: &str) -> bool {
+    n.is_element() && n.tag_name().name() == name
+}
+fn child_text(n: Node, name: &str) -> String {
+    n.children()
+        .find(|x| tag(*x, name))
+        .and_then(|x| x.text())
+        .unwrap_or("")
+        .to_string()
+}
+fn col_ref(r: &str) -> Result<usize> {
+    let mut col = 0usize;
+    for c in r.bytes().take_while(|c| c.is_ascii_uppercase()) {
+        col = col
+            .checked_mul(26)
+            .and_then(|v| v.checked_add((c - b'A' + 1) as usize))
+            .ok_or("IMPORT_COLUMN_LIMIT")?;
+    }
+    if col == 0 || col > MAX_COLS {
+        return err("IMPORT_COLUMN_LIMIT");
+    }
+    Ok(col - 1)
+}
+fn parsed_xlsx(bytes: &[u8], fmt: &ImportFormat) -> Result<(Vec<Raw>, Vec<String>, bool)> {
+    let mut z = ZipArchive::new(Cursor::new(bytes)).map_err(|_| "IMPORT_XLSX_INVALID")?;
+    if z.len() > 2048 {
+        return err("IMPORT_XLSX_LIMIT");
+    }
+    let mut names = HashSet::new();
+    let mut total = 0u64;
+    for i in 0..z.len() {
+        let f = z.by_index(i).map_err(|_| "IMPORT_XLSX_INVALID")?;
+        if !names.insert(f.name().to_owned()) {
+            return err("IMPORT_XLSX_STRUCTURE");
+        }
+        total = total.checked_add(f.size()).ok_or("IMPORT_XLSX_LIMIT")?;
+        if total > MAX_XML as u64 {
+            return err("IMPORT_XLSX_LIMIT");
+        }
+    }
+    let mut budget = MAX_XML;
+    let wb = xml_file(&mut z, "xl/workbook.xml", &mut budget)?;
+    let rel = xml_file(&mut z, "xl/_rels/workbook.xml.rels", &mut budget)?;
+    let w = Document::parse(&wb).map_err(|_| "IMPORT_XLSX_XML")?;
+    let r = Document::parse(&rel).map_err(|_| "IMPORT_XLSX_XML")?;
+    let epoch = w
+        .descendants()
+        .find(|n| tag(*n, "workbookPr"))
+        .and_then(|n| n.attribute("date1904"))
+        .is_some_and(|s| s == "1" || s == "true");
+    let sheets: Vec<_> = w.descendants().filter(|n| tag(*n, "sheet")).collect();
+    let sheet_names: Vec<String> = sheets
+        .iter()
+        .filter_map(|n| n.attribute("name").map(str::to_string))
+        .collect();
+    if sheets.is_empty() || sheet_names.len() != sheets.len() || sheets.len() > 100 {
+        return err("IMPORT_XLSX_STRUCTURE");
+    }
+    let chosen = match &fmt.sheet {
+        Some(s) => sheets
+            .iter()
+            .find(|n| n.attribute("name") == Some(s.as_str()))
+            .copied()
+            .ok_or("IMPORT_SHEET")?,
+        None => sheets[0],
+    };
+    let rid = chosen
+        .attributes()
+        .find(|a| a.name() == "id")
+        .map(|a| a.value())
+        .ok_or("IMPORT_XLSX_STRUCTURE")?;
+    let link = r
+        .descendants()
+        .find(|n| tag(*n, "Relationship") && n.attribute("Id") == Some(rid))
+        .ok_or("IMPORT_XLSX_STRUCTURE")?;
+    if link.attribute("TargetMode") == Some("External")
+        || !link.attribute("Type").unwrap_or("").ends_with("/worksheet")
+    {
+        return err("IMPORT_XLSX_STRUCTURE");
+    }
+    let target = link.attribute("Target").ok_or("IMPORT_XLSX_STRUCTURE")?;
+    let target = if let Some(t) = target.strip_prefix('/') {
+        t.to_string()
+    } else {
+        format!("xl/{target}")
+    };
+    if !target.starts_with("xl/worksheets/")
+        || target.contains("..")
+        || target.contains('\\')
+        || !target.ends_with(".xml")
+    {
+        return err("IMPORT_XLSX_STRUCTURE");
+    }
+    let shared = if names.contains("xl/sharedStrings.xml") {
+        xml_file(&mut z, "xl/sharedStrings.xml", &mut budget)?
+    } else {
+        "<sst/>".into()
+    };
+    let ss = Document::parse(&shared).map_err(|_| "IMPORT_XLSX_XML")?;
+    let strings: Vec<String> = ss
+        .descendants()
+        .filter(|n| tag(*n, "si"))
+        .map(|n| {
+            n.descendants()
+                .filter(|x| tag(*x, "t"))
+                .filter_map(|x| x.text())
+                .collect()
+        })
+        .collect();
+    let sheet = xml_file(&mut z, &target, &mut budget)?;
+    let doc = Document::parse(&sheet).map_err(|_| "IMPORT_XLSX_XML")?;
+    let mut rows = Vec::new();
+    let mut previous = 0;
+    for row in doc.descendants().filter(|n| tag(*n, "row")) {
+        let physical: usize = row
+            .attribute("r")
+            .ok_or("IMPORT_XLSX_STRUCTURE")?
+            .parse()
+            .map_err(|_| "IMPORT_XLSX_STRUCTURE")?;
+        if physical <= previous || physical > 1_048_576 {
+            return err("IMPORT_XLSX_STRUCTURE");
+        }
+        previous = physical;
+        if rows.len() >= MAX_ROWS + 50 {
+            return err("IMPORT_ROW_LIMIT");
+        }
+        let mut raw = Raw {
+            row: physical,
+            cells: vec![],
+            formula: HashSet::new(),
+            numeric: HashSet::new(),
+        };
+        let mut seen = HashSet::new();
+        for c in row.children().filter(|n| tag(*n, "c")) {
+            let reference = c.attribute("r").ok_or("IMPORT_XLSX_STRUCTURE")?;
+            let col = col_ref(reference)?;
+            if reference
+                .trim_start_matches(|c: char| c.is_ascii_uppercase())
+                .parse::<usize>()
+                .ok()
+                != Some(physical)
+                || !seen.insert(col)
+            {
+                return err("IMPORT_XLSX_STRUCTURE");
+            }
+            let typ = c.attribute("t").unwrap_or("n");
+            let v = child_text(c, "v");
+            let val = match typ {
+                "s" => strings
+                    .get(v.parse::<usize>().map_err(|_| "IMPORT_XLSX_STRUCTURE")?)
+                    .ok_or("IMPORT_XLSX_STRUCTURE")?
+                    .clone(),
+                "inlineStr" => c
+                    .descendants()
+                    .filter(|n| tag(*n, "t"))
+                    .filter_map(|n| n.text())
+                    .collect(),
+                "n" => {
+                    if !v.is_empty() {
+                        raw.numeric.insert(col);
+                    }
+                    v
+                }
+                "str" | "d" => v,
+                _ => {
+                    raw.formula.insert(col);
+                    v
+                }
+            };
+            if c.children().any(|x| tag(x, "f")) {
+                raw.formula.insert(col);
+            }
+            if val.len() > 131072 {
+                return err("IMPORT_CELL_LIMIT");
+            }
+            raw.cells
+                .resize(raw.cells.len().max(col + 1), String::new());
+            raw.cells[col] = val;
+        }
+        if !raw.cells.iter().all(|x| x.is_empty()) || !raw.formula.is_empty() {
+            rows.push(raw)
+        }
+    }
+    Ok((rows, sheet_names, epoch))
+}
+fn validate_csv(data: &[u8], delimiter: u8) -> Result<()> {
+    let mut state = 0; // start, unquoted, quoted, closed
+    for &b in data {
+        state = match (state, b) {
+            (0, b'"') => 2,
+            (0, b'\r' | b'\n') => 0,
+            (0, c) if c == delimiter => 0,
+            (0, _) => 1,
+            (1, b'"') => return err("IMPORT_CSV_INVALID"),
+            (1, b'\r' | b'\n') => 0,
+            (1, c) if c == delimiter => 0,
+            (1, _) => 1,
+            (2, b'"') => 3,
+            (2, _) => 2,
+            (3, b'"') => 2,
+            (3, b'\r' | b'\n') => 0,
+            (3, c) if c == delimiter => 0,
+            (3, _) => return err("IMPORT_CSV_INVALID"),
+            _ => unreachable!(),
+        }
+    }
+    if state == 2 {
+        return err("IMPORT_CSV_INVALID");
+    }
+    Ok(())
+}
+fn parse(bytes: &[u8], kind: &str, fmt: &ImportFormat) -> Result<Parsed> {
+    if !(1..=50).contains(&fmt.header_row) {
+        return err("IMPORT_HEADER");
+    }
+    let (mut rows, sheets, epoch) = if kind == "xlsx" {
+        parsed_xlsx(bytes, fmt)?
+    } else {
+        let delimiter = match fmt.delimiter.as_str() {
+            ";" => b';',
+            "," => b',',
+            "\t" => b'\t',
+            "|" => b'|',
+            _ => return err("IMPORT_DELIMITER"),
+        };
+        let decoded = match fmt.encoding.as_str() {
+            "utf-8" => std::str::from_utf8(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes))
+                .map_err(|_| "IMPORT_ENCODING")?
+                .into(),
+            "cp1252" => {
+                let (s, _, bad) = encoding_rs::WINDOWS_1252.decode(bytes);
+                if bad {
+                    return err("IMPORT_ENCODING");
+                }
+                s
+            }
+            _ => return err("IMPORT_ENCODING"),
+        };
+        validate_csv(decoded.as_bytes(), delimiter)?;
+        let mut reader = csv::ReaderBuilder::new()
+            .delimiter(delimiter)
+            .has_headers(false)
+            .flexible(true)
+            .from_reader(decoded.as_bytes());
+        let mut rows = Vec::new();
+        for (i, r) in reader.records().enumerate() {
+            let r = r.map_err(|_| "IMPORT_CSV_INVALID")?;
+            if i >= MAX_ROWS + 50 {
+                return err("IMPORT_ROW_LIMIT");
+            }
+            if r.len() > MAX_COLS || r.iter().any(|c| c.len() > 131072) {
+                return err("IMPORT_COLUMN_LIMIT");
+            }
+            rows.push(Raw {
+                row: i + 1,
+                cells: r.iter().map(str::to_string).collect(),
+                formula: HashSet::new(),
+                numeric: HashSet::new(),
+            });
+        }
+        (rows, vec![], false)
+    };
+    let candidates=rows.iter().filter(|r|r.row<=50).map(|r|serde_json::json!({"row":r.row,"columns":r.cells.len(),"score":r.cells.iter().filter(|c|{let v=c.trim().to_lowercase(); ["compte","account","date","débit","debit","crédit","credit","libellé","montant","sens"].contains(&v.as_str())}).count()})).collect();
+    let at = rows.iter().position(|r| r.row == fmt.header_row);
+    let headers = if let Some(at) = at {
+        let header = &rows[at];
+        if header.cells.is_empty()
+            || header.cells.iter().all(|x| x.trim().is_empty())
+            || !header.formula.is_empty()
+        {
+            vec![]
+        } else {
+            let headers = header.cells.clone();
+            rows.drain(..=at);
+            headers
+        }
+    } else {
+        vec![]
+    };
+    if rows.len() > MAX_ROWS {
+        return err("IMPORT_ROW_LIMIT");
+    }
+    Ok(Parsed {
+        candidates,
+        headers,
+        rows,
+        sheets,
+        kind: kind.into(),
+        epoch1904: epoch,
+    })
+}
+fn money(v: &str, sep: &str, group: &str, scale: u32, signed: bool) -> Result<i64> {
+    let val = v.trim();
+    if val.is_empty() {
+        return Ok(0);
+    }
+    let (neg, val) = if let Some(x) = val.strip_prefix('-') {
+        if !signed {
+            return err("IMPORT_NEGATIVE");
+        }
+        (true, x)
+    } else {
+        (false, val)
+    };
+    let parts: Vec<_> = val.split(sep).collect();
+    if parts.len() > 2 || parts[0].is_empty() {
+        return err("IMPORT_AMOUNT");
+    }
+    let groups: Vec<_> = if group.is_empty() {
+        vec![parts[0]]
+    } else {
+        parts[0].split(group).collect()
+    };
+    if groups.len() > 1
+        && (groups[0].is_empty() || groups[0].len() > 3 || groups[1..].iter().any(|x| x.len() != 3))
+    {
+        return err("IMPORT_AMOUNT");
+    }
+    let whole = groups.concat();
+    let original_frac = parts.get(1).copied().unwrap_or("");
+    let frac = original_frac.trim_end_matches('0');
+    if whole.is_empty()
+        || !whole.bytes().all(|x| x.is_ascii_digit())
+        || !frac.bytes().all(|x| x.is_ascii_digit())
+        || parts.len() == 2 && original_frac.is_empty()
+        || frac.len() > scale as usize
+    {
+        return err("IMPORT_AMOUNT_PRECISION");
+    }
+    let n = whole
+        .parse::<i64>()
+        .map_err(|_| "IMPORT_AMOUNT_OVERFLOW")?
+        .checked_mul(10i64.pow(scale))
+        .and_then(|n| {
+            n.checked_add(if frac.is_empty() {
+                0
+            } else {
+                frac.parse::<i64>()
+                    .ok()?
+                    .checked_mul(10i64.pow(scale - frac.len() as u32))?
+            })
+        })
+        .ok_or("IMPORT_AMOUNT_OVERFLOW")?;
+    if n > 999_999_999_999_999_999 {
+        return err("IMPORT_AMOUNT_OVERFLOW");
+    }
+    Ok(if neg { -n } else { n })
+}
+fn excel_date(v: &str, epoch1904: bool) -> Result<String> {
+    let n: i32 = v.parse().map_err(|_| "IMPORT_DATE")?;
+    if n < 0 || n > 2_958_465 || (!epoch1904 && n == 60) {
+        return err("IMPORT_DATE");
+    }
+    let mut days = if epoch1904 {
+        n
+    } else {
+        n - 1 - if n > 60 { 1 } else { 0 }
+    };
+    if days < 0 {
+        return err("IMPORT_DATE");
+    }
+    let mut y = if epoch1904 { 1904 } else { 1900 };
+    loop {
+        let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
+        let d = if leap { 366 } else { 365 };
+        if days < d {
+            break;
+        }
+        days -= d;
+        y += 1;
+        if y > 9999 {
+            return err("IMPORT_DATE");
+        }
+    }
+    let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
+    let mut m = 1;
+    for d in [
+        31,
+        if leap { 29 } else { 28 },
+        31,
+        30,
+        31,
+        30,
+        31,
+        31,
+        30,
+        31,
+        30,
+        31,
+    ] {
+        if days < d {
+            break;
+        }
+        days -= d;
+        m += 1
+    }
+    date(&format!("{y:04}-{m:02}-{:02}", days + 1))
+}
+fn row_date(v: &str, fmt: &str, epoch: bool) -> Result<String> {
+    let v = v.trim();
+    match fmt {
+        "iso" => date(v),
+        "dmy" => {
+            let s: Vec<_> = v.split('/').collect();
+            if s.len() != 3 {
+                return err("IMPORT_DATE");
+            }
+            date(&format!("{}-{}-{}", s[2], s[1], s[0]))
+        }
+        "excel" => excel_date(v, epoch),
+        _ => err("IMPORT_DATE"),
+    }
+}
+fn mapping(spec: &ImportSpec, width: usize) -> Result<Vec<usize>> {
+    if ![0, 2, 3].contains(&spec.scale)
+        || ![".", ","].contains(&spec.decimal_separator.as_str())
+        || !["", " ", ".", ","].contains(&spec.group_separator.as_str())
+        || spec.decimal_separator == spec.group_separator
+        || !["iso", "dmy", "excel"].contains(&spec.date_format.as_str())
+    {
+        return err("IMPORT_RULES");
+    }
+    let mut cols = vec![spec.account, spec.date];
+    if let Some(l) = spec.label {
+        cols.push(l)
+    }
+    match spec.mode.as_str() {
+        "dc" => {
+            cols.push(spec.debit.ok_or("IMPORT_MAPPING")?);
+            cols.push(spec.credit.ok_or("IMPORT_MAPPING")?);
+            if spec.amount.is_some() || spec.direction.is_some() {
+                return err("IMPORT_MAPPING");
+            }
+        }
+        "signed" | "direction" => {
+            cols.push(spec.amount.ok_or("IMPORT_MAPPING")?);
+            if spec.mode == "direction" {
+                cols.push(spec.direction.ok_or("IMPORT_MAPPING")?)
+            } else if spec.direction.is_some() {
+                return err("IMPORT_MAPPING");
+            }
+            if spec.debit.is_some() || spec.credit.is_some() {
+                return err("IMPORT_MAPPING");
+            }
+        }
+        _ => return err("IMPORT_MAPPING"),
+    }
+    let unique: HashSet<_> = cols.iter().copied().collect();
+    if unique.len() != cols.len() || cols.iter().any(|&x| x >= width) {
+        return err("IMPORT_MAPPING");
+    }
+    Ok(cols)
+}
+fn normalize(
+    p: &Parsed,
+    s: &ImportSpec,
+    start: &str,
+    end: &str,
+) -> Result<(Vec<Entry>, serde_json::Value)> {
+    if p.headers.is_empty() {
+        return err("IMPORT_HEADER");
+    }
+    let cols = mapping(s, p.headers.len())?;
+    if s.date_format == "excel" && p.kind != "xlsx" {
+        return err("IMPORT_RULES");
+    }
+    let mut entries = Vec::new();
+    let mut issues = Vec::new();
+    let mut counts = BTreeMap::<String, usize>::new();
+    let (mut debit, mut credit) = (0i128, 0i128);
+    for r in &p.rows {
+        let outcome = (|| -> Result<Entry> {
+            if r.cells.len() > p.headers.len()
+                || p.kind == "csv" && r.cells.len() != p.headers.len()
+            {
+                return err("IMPORT_ROW_WIDTH");
+            }
+            if cols.iter().any(|c| r.formula.contains(c)) {
+                return err("IMPORT_FORMULA_OR_CELL_TYPE");
+            }
+            if r.numeric.contains(&s.account) {
+                return err("IMPORT_ACCOUNT_TEXT_REQUIRED");
+            }
+            let get = |c: usize| r.cells.get(c).map(String::as_str).unwrap_or("");
+            let account = text(get(s.account), 80, true).map_err(|_| "IMPORT_ACCOUNT")?;
+            if account.chars().any(char::is_control) {
+                return err("IMPORT_ACCOUNT");
+            }
+            let d =
+                row_date(get(s.date), &s.date_format, p.epoch1904).map_err(|_| "IMPORT_DATE")?;
+            if d.as_str() < start || d.as_str() > end {
+                return err("IMPORT_PERIOD");
+            }
+            let amount = |c: usize, signed: bool| {
+                money(
+                    get(c),
+                    if r.numeric.contains(&c) {
+                        "."
+                    } else {
+                        &s.decimal_separator
+                    },
+                    if r.numeric.contains(&c) {
+                        ""
+                    } else {
+                        &s.group_separator
+                    },
+                    s.scale,
+                    signed,
+                )
+            };
+            let (dr, cr) = match s.mode.as_str() {
+                "dc" => (
+                    amount(s.debit.unwrap(), false)?,
+                    amount(s.credit.unwrap(), false)?,
+                ),
+                "signed" => {
+                    let n = amount(s.amount.unwrap(), true)?;
+                    (n.max(0), (-n).max(0))
+                }
+                _ => {
+                    let n = amount(s.amount.unwrap(), false)?;
+                    match get(s.direction.unwrap())
+                        .trim()
+                        .to_ascii_uppercase()
+                        .as_str()
+                    {
+                        "D" | "DEBIT" | "DÉBIT" => (n, 0),
+                        "C" | "CREDIT" | "CRÉDIT" => (0, n),
+                        _ => return err("IMPORT_DIRECTION"),
+                    }
+                }
+            };
+            if dr > 0 && cr > 0 || dr == 0 && cr == 0 {
+                return err("IMPORT_MOVEMENT");
+            }
+            let label = s
+                .label
+                .map(|i| text(get(i), 1000, false))
+                .transpose()?
+                .unwrap_or_default();
+            debit += dr as i128;
+            credit += cr as i128;
+            Ok(Entry {
+                source_row: r.row,
+                account,
+                date: d,
+                label,
+                debit_minor: dr.to_string(),
+                credit_minor: cr.to_string(),
+            })
+        })();
+        match outcome {
+            Ok(e) => entries.push(e),
+            Err(e) => {
+                *counts.entry(e.clone()).or_default() += 1;
+                if issues.len() < 100 {
+                    issues.push(serde_json::json!({"sourceRow":r.row,"code":e}))
+                }
+            }
+        }
+    }
+    let valid = entries.len();
+    let invalid = p.rows.len() - valid;
+    let report = serde_json::json!({"ruleVersion":RULE,"records":p.rows.len(),"validRecords":valid,"invalidRecords":invalid,"issueCounts":counts,"issues":issues,"issuesTruncated":invalid>issues.len(),"debitMinor":debit.to_string(),"creditMinor":credit.to_string(),"differenceMinor":(debit-credit).to_string(),"scale":s.scale,"status":if invalid>0||valid==0||debit!=credit{"blocked"}else{"validated_unreconciled"},"preview":entries.iter().take(25).collect::<Vec<_>>(),"transformationJournal":[{"rule":"account","description":"Compte texte, espaces périphériques retirés"},{"rule":"date","description":s.date_format},{"rule":"amount","description":s.mode,"scale":s.scale,"decimalSeparator":s.decimal_separator,"groupSeparator":s.group_separator} ]});
+    Ok((entries, report))
+}
+impl Repository {
+    fn import_scope(&self, mission: &str, write: bool) -> Result<(String, String, String)> {
+        self.member(mission)?;
+        if write {
+            self.write()?;
+        }
+        let (state,start,end,currency,pack):(String,String,String,String,String)=db(self.conn.query_row("SELECT state,period_start,period_end,currency,pack FROM mission WHERE firm_id=? AND id=?",params![self.firm_id,mission],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))))?;
+        if state != "active" {
+            return err("BUSINESS_MISSION_NOT_ACTIVE");
+        }
+        if pack != "syscohada" {
+            return err("IMPORT_PACK_NOT_SUPPORTED");
+        }
+        Ok((start, end, currency))
+    }
+    pub fn inspect_import(
+        &self,
+        mission: &str,
+        input: ImportSource,
+        fmt: ImportFormat,
+    ) -> Result<serde_json::Value> {
+        self.import_scope(mission, true)?;
+        let (name, bytes, kind) = source(input)?;
+        let p = parse(&bytes, &kind, &fmt)?;
+        Ok(
+            serde_json::json!({"fileName":name,"sha256":hash(&bytes),"bytes":bytes.len(),"kind":kind,"headers":p.headers,"headerCandidates":p.candidates,"sheets":p.sheets,"records":p.rows.len(),"preview":p.rows.iter().take(12).map(|r|serde_json::json!({"sourceRow":r.row,"cells":r.cells})).collect::<Vec<_>>()}),
+        )
+    }
+    pub fn analyze_import(
+        &self,
+        mission: &str,
+        input: ImportSource,
+        spec: ImportSpec,
+    ) -> Result<serde_json::Value> {
+        let (start, end, currency) = self.import_scope(mission, true)?;
+        // OHADA currencies configured in M1 have no minor unit, except CDF (2).
+        if spec.scale != if currency == "CDF" { 2 } else { 0 } {
+            return err("IMPORT_CURRENCY_SCALE");
+        }
+        let (_, bytes, kind) = source(input)?;
+        let p = parse(&bytes, &kind, &spec.format)?;
+        let (_, mut report) = normalize(&p, &spec, &start, &end)?;
+        report["sha256"] = serde_json::json!(hash(&bytes));
+        report["currency"] = serde_json::json!(currency);
+        Ok(report)
+    }
+    pub fn import_profiles(&self, mission: &str) -> Result<serde_json::Value> {
+        self.import_scope(mission, true)?;
+        let mut q=db(self.conn.prepare("SELECT id,name,kind,headers_json,spec_json FROM import_profile WHERE firm_id=? ORDER BY name LIMIT 200"))?;
+        let rows = db(q.query_map([&self.firm_id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+            ))
+        }))?;
+        let mut out = vec![];
+        for row in rows {
+            let (id, name, kind, h, s) = db(row)?;
+            out.push(serde_json::json!({"id":id,"name":name,"kind":kind,"headers":serde_json::from_str::<serde_json::Value>(&h).map_err(|_|"IMPORT_PROFILE_INVALID")?,"spec":serde_json::from_str::<ImportSpec>(&s).map_err(|_|"IMPORT_PROFILE_INVALID")?}))
+        }
+        Ok(serde_json::json!(out))
+    }
+    pub fn save_import_profile(
+        &mut self,
+        mission: &str,
+        name: &str,
+        input: ImportSource,
+        spec: ImportSpec,
+    ) -> Result<String> {
+        let (start, end, currency) = self.import_scope(mission, true)?;
+        if spec.scale != if currency == "CDF" { 2 } else { 0 } {
+            return err("IMPORT_CURRENCY_SCALE");
+        }
+        let name = text(name, 100, true)?;
+        let (_, bytes, kind) = source(input)?;
+        let p = parse(&bytes, &kind, &spec.format)?;
+        let (_, report) = normalize(&p, &spec, &start, &end)?;
+        if report["status"] != "validated_unreconciled" {
+            return err("IMPORT_BLOCKED");
+        }
+        let h = serde_json::to_string(&p.headers).map_err(|_| "IMPORT_SERIALIZE")?;
+        let s = serde_json::to_string(&spec).map_err(|_| "IMPORT_SERIALIZE")?;
+        let id = id();
+        let tx = db(self.conn.transaction())?;
+        let count: i64 = db(tx.query_row(
+            "SELECT count(*) FROM import_profile WHERE firm_id=?",
+            [&self.firm_id],
+            |r| r.get(0),
+        ))?;
+        if count >= 200 {
+            return err("IMPORT_PROFILE_LIMIT");
+        }
+        db(tx.execute(
+            "INSERT INTO import_profile VALUES(?,?,?,?,?,?,?)",
+            params![id, self.firm_id, name, kind, h, s, self.actor_id],
+        ))?;
+        Self::event(
+            &tx,
+            &self.firm_id,
+            &self.actor_id,
+            Some(mission),
+            "import_profile_saved",
+            &id,
+        )?;
+        db(tx.commit())?;
+        Ok(id)
+    }
+    pub fn commit_import(
+        &mut self,
+        mission: &str,
+        input: ImportSource,
+        spec: ImportSpec,
+        expected_hash: &str,
+        reason: &str,
+    ) -> Result<String> {
+        let (start, end, currency) = self.import_scope(mission, true)?;
+        if spec.scale != if currency == "CDF" { 2 } else { 0 } {
+            return err("IMPORT_CURRENCY_SCALE");
+        }
+        let reason = text(reason, 1000, true)?;
+        let (name, bytes, kind) = source(input)?;
+        let sha = hash(&bytes);
+        if sha != expected_hash {
+            return err("IMPORT_SOURCE_CHANGED");
+        }
+        let p = parse(&bytes, &kind, &spec.format)?;
+        let (entries, mut report) = normalize(&p, &spec, &start, &end)?;
+        if report["status"] != "validated_unreconciled" {
+            return err("IMPORT_BLOCKED");
+        }
+        report["sha256"] = serde_json::json!(sha);
+        report["currency"] = serde_json::json!(currency);
+        report["headers"] = serde_json::json!(p.headers);
+        let spec_json = serde_json::to_string(&spec).map_err(|_| "IMPORT_SERIALIZE")?;
+        let report_json = serde_json::to_string(&report).map_err(|_| "IMPORT_SERIALIZE")?;
+        let id = id();
+        let tx = db(self.conn.transaction())?;
+        let version:i64=db(tx.query_row("SELECT coalesce(max(version),0)+1 FROM import_dataset WHERE firm_id=? AND mission_id=?",params![self.firm_id,mission],|r|r.get(0)))?;
+        if version > 100 {
+            return err("IMPORT_DATASET_LIMIT");
+        }
+        db(tx.execute("INSERT INTO import_dataset(id,firm_id,mission_id,version,file_name,sha256,source,spec_json,report_json,row_count,debit_minor,credit_minor,scale,currency,reconciliation_reason,status,created_by) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'unreconciled',?)",params![id,self.firm_id,mission,version,name,sha,bytes.as_slice(),spec_json,report_json,entries.len() as i64,report["debitMinor"].as_str().unwrap(),report["creditMinor"].as_str().unwrap(),spec.scale,currency,reason,self.actor_id]))?;
+        {
+            let mut insert = db(tx.prepare("INSERT INTO import_entry VALUES(?,?,?,?,?,?,?,?,?)"))?;
+            for e in entries {
+                db(insert.execute(params![
+                    self.firm_id,
+                    mission,
+                    id,
+                    e.source_row as i64,
+                    e.account,
+                    e.date,
+                    e.label,
+                    e.debit_minor
+                        .parse::<i64>()
+                        .map_err(|_| "IMPORT_AMOUNT_OVERFLOW")?,
+                    e.credit_minor
+                        .parse::<i64>()
+                        .map_err(|_| "IMPORT_AMOUNT_OVERFLOW")?
+                ]))?;
+            }
+        }
+        Self::event(
+            &tx,
+            &self.firm_id,
+            &self.actor_id,
+            Some(mission),
+            "gl_dataset_committed",
+            &id,
+        )?;
+        db(tx.commit())?;
+        Ok(id)
+    }
+    pub fn import_datasets(&self, mission: &str) -> Result<serde_json::Value> {
+        self.import_scope(mission, false)?;
+        let mut q=db(self.conn.prepare("SELECT id,version,file_name,sha256,row_count,debit_minor,credit_minor,scale,currency,reconciliation_reason,status,created_at FROM import_dataset WHERE firm_id=? AND mission_id=? ORDER BY version DESC LIMIT 100"))?;
+        let rows=db(q.query_map(params![self.firm_id,mission],|r|Ok(serde_json::json!({"id":r.get::<_,String>(0)?,"version":r.get::<_,i64>(1)?,"fileName":r.get::<_,String>(2)?,"sha256":r.get::<_,String>(3)?,"records":r.get::<_,i64>(4)?,"debitMinor":r.get::<_,String>(5)?,"creditMinor":r.get::<_,String>(6)?,"scale":r.get::<_,i64>(7)?,"currency":r.get::<_,String>(8)?,"reason":r.get::<_,String>(9)?,"status":r.get::<_,String>(10)?,"createdAt":r.get::<_,String>(11)?}))))?;
+        Ok(serde_json::json!(db(
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+        )?))
+    }
+    fn dataset_scope(&self, mission: &str, dataset: &str) -> Result<()> {
+        self.import_scope(mission, false)?;
+        let exists: bool = db(self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM import_dataset WHERE firm_id=? AND mission_id=? AND id=?)",
+            params![self.firm_id, mission, dataset],
+            |r| r.get(0),
+        ))?;
+        if !exists {
+            return err("BUSINESS_ACCESS_DENIED");
+        }
+        Ok(())
+    }
+    pub fn import_page(
+        &self,
+        mission: &str,
+        dataset: &str,
+        account: &str,
+        offset: usize,
+        limit: usize,
+    ) -> Result<serde_json::Value> {
+        self.dataset_scope(mission, dataset)?;
+        if limit == 0 || limit > 100 || offset > MAX_ROWS {
+            return err("IMPORT_PAGE");
+        }
+        let account = text(account, 80, false)?;
+        let total:i64=db(self.conn.query_row("SELECT count(*) FROM import_entry WHERE firm_id=? AND mission_id=? AND dataset_id=? AND (?='' OR account=?)",params![self.firm_id,mission,dataset,account,account],|r|r.get(0)))?;
+        let mut q=db(self.conn.prepare("SELECT source_row,account,entry_date,label,debit_minor,credit_minor FROM import_entry WHERE firm_id=? AND mission_id=? AND dataset_id=? AND (?='' OR account=?) ORDER BY source_row LIMIT ? OFFSET ?"))?;
+        let rows = db(q.query_map(
+            params![
+                self.firm_id,
+                mission,
+                dataset,
+                account,
+                account,
+                limit as i64,
+                offset as i64
+            ],
+            |r| {
+                Ok(Entry {
+                    source_row: r.get::<_, i64>(0)? as usize,
+                    account: r.get(1)?,
+                    date: r.get(2)?,
+                    label: r.get(3)?,
+                    debit_minor: r.get::<_, i64>(4)?.to_string(),
+                    credit_minor: r.get::<_, i64>(5)?.to_string(),
+                })
+            },
+        ))?;
+        Ok(
+            serde_json::json!({"total":total,"rows":db(rows.collect::<rusqlite::Result<Vec<_>>>())?}),
+        )
+    }
+    pub fn import_original(&mut self, mission: &str, dataset: &str) -> Result<serde_json::Value> {
+        self.dataset_scope(mission, dataset)?;
+        let(name,sha,bytes):(String,String,Vec<u8>)=db(self.conn.query_row("SELECT file_name,sha256,source FROM import_dataset WHERE firm_id=? AND mission_id=? AND id=?",params![self.firm_id,mission,dataset],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))))?;
+        let bytes = Zeroizing::new(bytes);
+        if hash(&bytes) != sha {
+            return err("IMPORT_INTEGRITY");
+        }
+        let tx = db(self.conn.transaction())?;
+        Self::event(
+            &tx,
+            &self.firm_id,
+            &self.actor_id,
+            Some(mission),
+            "gl_original_read",
+            dataset,
+        )?;
+        db(tx.commit())?;
+        Ok(
+            serde_json::json!({"fileName":name,"sha256":sha,"contentBase64":STANDARD.encode(&*bytes),"mime":"application/octet-stream"}),
+        )
+    }
+}

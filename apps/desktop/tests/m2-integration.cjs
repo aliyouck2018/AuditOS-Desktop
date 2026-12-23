@@ -81,6 +81,43 @@ function startDriver() {
     await page.locator('.business-tabs').getByRole('button',{name:'Planning',exact:true}).click();
     await button('Nouveau jalon').click();await fill('title','Revue des comptes');await dialog().locator('[name=actor]').selectOption({label:'Marie Test'});await submit();await gone();await see('Revue des comptes');
     await button('Terminer').click();await see('Terminé');
+    if(process.env.AUDITOS_TEST_M3==='1'){
+      await page.locator('.business-tabs').getByRole('button',{name:'Données comptables',exact:true}).click();
+      await button('Nouvel import').click();
+      const contents=Buffer.from('Cabinet fictif\nExercice 2026\nCompte;Date;Libelle;Debit;Credit\n'+('001;01/01/2026;VENTE-A;100;\n701;01/01/2026;VENTE-A;;100\n').repeat(60));
+      await page.getByLabel('Fichier Grand Livre').setInputFiles({name:'grand-livre.csv',mimeType:'text/csv',buffer:contents});
+      await button('Continuer').click();
+      await page.getByLabel('Ligne d’en-tête').fill('3');
+      await button('Lire la structure').click();
+      await page.getByText(/120 lignes · SHA-256/).waitFor();
+      await button('Continuer').click();
+      await button('Mapping automatique').click();
+      await button('Continuer').click();
+      await button('Continuer').click();
+      await see('Contrôles techniques réussis. La concordance comptable reste à vérifier.');
+      await page.getByLabel('Nom du profil').fill('GL fictif');
+      await button('Enregistrer le profil').click();await see('Profil enregistré.');
+      await button('Continuer').click();
+      assert(await button('Continuer').isDisabled());
+      await page.getByLabel('Justification obligatoire pour poursuivre').fill('Balance indépendante en attente.');
+      await button('Continuer').click();
+      await button('Confirmer l’import').click();
+      await see('V1 · grand-livre.csv');
+      const download=page.waitForEvent('download');await button('Original').click();
+      assert.deepEqual(readFileSync(await (await download).path()),contents);
+      await button('Explorer').click();await see('1–50 sur 120');
+      await page.getByLabel('Compte exact').fill('001');await button('Filtrer').click();await see('1–50 sur 60');
+      await button('Suivant').click();await see('51–60 sur 60');
+      await button('Retour aux imports').click();
+      await button('Nouvel import').click();
+      await page.getByLabel('Fichier Grand Livre').setInputFiles({name:'invalide.csv',mimeType:'text/csv',buffer:Buffer.from('Cabinet fictif\nExercice 2026\nCompte;Date;Libelle;Debit;Credit\n001;31/02/2026;A;100;\n701;01/01/2026;A;;100\n')});
+      await button('Continuer').click();await page.getByLabel('Ligne d’en-tête').fill('3');await button('Continuer').click();
+      await page.getByLabel('Profil réutilisable compatible').selectOption({label:'GL fictif'});
+      await button('Continuer').click();await button('Continuer').click();
+      await see('Import bloqué : corrigez les règles ou le fichier source.');assert(await button('Continuer').isDisabled());
+      await button('Annuler l’import').click();await see('V1 · grand-livre.csv');
+      console.log('PASS M3: sept étapes, profil, écritures exactes, original, pagination/filtre, rejet anomalies');
+    }
     await page.getByLabel('Thème').selectOption('dark');
     assert.equal(await page.locator('html').getAttribute('data-theme'),'dark');
     await button('Masquer ou afficher le menu').click();await page.locator('.sidebar').waitFor({state:'hidden'});
@@ -89,6 +126,11 @@ function startDriver() {
     await button('Ouvrir').click();await see('Étapes de la mission');
     await page.locator('.business-tabs').getByRole('button',{name:'Planning',exact:true}).click();await see('Revue des comptes');await see('Terminé');
     assert.equal(await page.locator('html').getAttribute('data-theme'),'dark');
+    if(process.env.AUDITOS_TEST_M3==='1'){
+      await page.locator('.business-tabs').getByRole('button',{name:'Données comptables',exact:true}).click();
+      await see('V1 · grand-livre.csv');await button('Explorer').click();await see('1–50 sur 120');
+      console.log('PASS M3: dataset réel conservé après redémarrage');
+    }
     await nav('Clients');await see('SOCAM Industries SA');await see('Version 3');await page.locator('.doc-line').nth(1).waitFor();
     assert.deepEqual(errors,[]);
     console.log('PASS: onboarding, client, notes/réutilisation, pièces originales/versionnées, équipe, packs, acceptation, planning, thème, menu, journal, persistance après redémarrage; 0 erreur JS');

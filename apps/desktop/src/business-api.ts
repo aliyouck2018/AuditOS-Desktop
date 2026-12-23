@@ -1,4 +1,5 @@
 import type {Pack} from './domain';
+import {importErrors,type ImportRequest} from './import-api';
 export interface Client{ id:string;code:string;name:string;identifier:string;jurisdiction:string;sector:string;permanentVersion:number;notes:string }
 export interface Actor{id:string;name:string;role:'local_admin'|'associate'|'manager'|'auditor'|'read_only';active:boolean}
 export interface Mission{id:string;clientId:string;clientName:string;reference:string;missionType:'cac'|'contractual';mandate:string;periodStart:string;periodEnd:string;currency:string;pack:Pack;state:'draft'|'active'|'declined';dueDate:string;leadActorId:string;packVersion:string;methodologyVersion:string}
@@ -14,7 +15,7 @@ type ClientInput=Pick<Client,'code'|'name'|'identifier'|'jurisdiction'|'sector'|
 type MissionInput=Pick<Mission,'clientId'|'reference'|'missionType'|'mandate'|'periodStart'|'periodEnd'|'currency'|'pack'|'dueDate'|'leadActorId'>&{memberIds:string[]};
 type DecisionInput=Pick<Decision,'independence'|'conflict'|'decision'|'rationale'>;
 type TaskInput=Pick<Task,'title'|'dueDate'|'assigneeId'|'estimatedMinutes'>;
-export type BusinessRequest=
+export type BusinessRequest=ImportRequest|
  {action:'snapshot'}|{action:'add_client';input:ClientInput}|{action:'permanent_history';clientId:string}|
  {action:'add_permanent_version';clientId:string;notes:string}|{action:'reuse_permanent_version';clientId:string;version:number}|
  {action:'documents';clientId:string}|{action:'add_document';clientId:string;input:{fileName:string;contentBase64:string;seriesId:string|null}}|
@@ -58,7 +59,7 @@ const errors:Record<string,string>={
  BUSINESS_SCHEMA_UNSUPPORTED:'Version de base non prise en charge.',
  BUSINESS_PROFILE_MISMATCH:'Le profil ne correspond pas à la base métier.',
 };
-export const businessError=(e:unknown)=>errors[String(e)]??String(e);
+export const businessError=(e:unknown)=>errors[String(e)]??importErrors[String(e)]??String(e);
 export const roleLabel=(r:string)=>({local_admin:'Administrateur local',associate:'Associé',manager:'Chef de mission',auditor:'Auditeur',read_only:'Lecture seule'}[r]??r);
 export const stateLabel=(s:string)=>({draft:'Brouillon',active:'Active',declined:'Refusée'}[s]??s);
 export function dateLabel(s:string){return /^\d{4}-\d{2}-\d{2}$/.test(s)?s.split('-').reverse().join('/'):s}

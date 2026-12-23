@@ -64,6 +64,46 @@ pub enum Request {
         mission_id: String,
         task_id: String,
     },
+    InspectImport {
+        mission_id: String,
+        input: ImportSource,
+        format: ImportFormat,
+    },
+    AnalyzeImport {
+        mission_id: String,
+        input: ImportSource,
+        spec: ImportSpec,
+    },
+    SaveImportProfile {
+        mission_id: String,
+        name: String,
+        input: ImportSource,
+        spec: ImportSpec,
+    },
+    ImportProfiles {
+        mission_id: String,
+    },
+    CommitImport {
+        mission_id: String,
+        input: ImportSource,
+        spec: ImportSpec,
+        expected_hash: String,
+        reason: String,
+    },
+    ImportDatasets {
+        mission_id: String,
+    },
+    ImportPage {
+        mission_id: String,
+        dataset_id: String,
+        account: String,
+        offset: usize,
+        limit: usize,
+    },
+    ImportOriginal {
+        mission_id: String,
+        dataset_id: String,
+    },
     Events {},
 }
 pub struct LocalService {
@@ -247,6 +287,42 @@ impl LocalService {
                 mission_id,
                 task_id,
             } => val(r.complete_task(&mission_id, &task_id)?),
+            Request::InspectImport {
+                mission_id,
+                input,
+                format,
+            } => r.inspect_import(&mission_id, input, format),
+            Request::AnalyzeImport {
+                mission_id,
+                input,
+                spec,
+            } => r.analyze_import(&mission_id, input, spec),
+            Request::SaveImportProfile {
+                mission_id,
+                name,
+                input,
+                spec,
+            } => val(r.save_import_profile(&mission_id, &name, input, spec)?),
+            Request::ImportProfiles { mission_id } => r.import_profiles(&mission_id),
+            Request::CommitImport {
+                mission_id,
+                input,
+                spec,
+                expected_hash,
+                reason,
+            } => val(r.commit_import(&mission_id, input, spec, &expected_hash, &reason)?),
+            Request::ImportDatasets { mission_id } => r.import_datasets(&mission_id),
+            Request::ImportPage {
+                mission_id,
+                dataset_id,
+                account,
+                offset,
+                limit,
+            } => r.import_page(&mission_id, &dataset_id, &account, offset, limit),
+            Request::ImportOriginal {
+                mission_id,
+                dataset_id,
+            } => r.import_original(&mission_id, &dataset_id),
             Request::Events {} => val(r.events()?),
         }
     }
