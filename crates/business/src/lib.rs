@@ -7,8 +7,10 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 mod documents;
 mod imports;
+mod jobs;
 pub use documents::{Document, DocumentContent, DocumentInput, PermanentVersion};
 pub use imports::{AnalyticsSpec, ImportFormat, ImportSource, ImportSpec, ReferenceSpec};
+pub use jobs::{with_job, JobControl};
 mod service;
 pub use service::{LocalService, Request};
 
@@ -304,9 +306,10 @@ impl Repository {
             db(tx.execute_batch(include_str!("../migrations/002_documents.sql")))?;
             db(tx.execute_batch(include_str!("../migrations/003_imports.sql")))?;
             db(tx.execute_batch(include_str!("../migrations/004_analysis.sql")))?;
-            db(tx.execute_batch("PRAGMA user_version=4;"))?;
+            db(tx.execute_batch(include_str!("../migrations/005_stream_import.sql")))?;
+            db(tx.execute_batch("PRAGMA user_version=5;"))?;
             db(tx.commit())?;
-        } else if version != 1 && version != 2 && version != 3 && version != 4 {
+        } else if version != 1 && version != 2 && version != 3 && version != 4 && version != 5 {
             return Err("BUSINESS_SCHEMA_UNSUPPORTED".into());
         }
         let count: i64 = db(conn.query_row("SELECT count(*) FROM firm", [], |r| r.get(0)))?;
@@ -317,7 +320,7 @@ impl Repository {
         if expected.is_some_and(|id| id != firm_id) {
             return Err("BUSINESS_BINDING_MISMATCH".into());
         }
-        if version == 1 || version == 2 || version == 3 {
+        if version == 1 || version == 2 || version == 3 || version == 4 {
             let tx = db(conn.transaction())?;
             if version == 1 {
                 db(tx.execute_batch(include_str!("../migrations/002_documents.sql")))?;
@@ -325,10 +328,14 @@ impl Repository {
             if version < 3 {
                 db(tx.execute_batch(include_str!("../migrations/003_imports.sql")))?;
             }
-            db(tx.execute_batch(include_str!("../migrations/004_analysis.sql")))?;
-            db(tx.execute_batch("PRAGMA user_version=4;"))?;
+            if version < 4 {
+                db(tx.execute_batch(include_str!("../migrations/004_analysis.sql")))?;
+            }
+            db(tx.execute_batch(include_str!("../migrations/005_stream_import.sql")))?;
+            db(tx.execute_batch("PRAGMA user_version=5;"))?;
             db(tx.commit())?;
         }
+        db(conn.execute("DELETE FROM import_stage WHERE firm_id=?", [&firm_id]))?;
         Ok(Self {
             conn,
             firm_id,

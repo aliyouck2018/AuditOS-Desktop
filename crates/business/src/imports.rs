@@ -1,6 +1,6 @@
 use super::*;
 use base64::{engine::general_purpose::STANDARD, Engine};
-use roxmltree::{Document, Node};
+use roxmltree::{Document, Node, ParsingOptions};
 use sha2::Digest;
 use std::{
     collections::{BTreeMap, HashSet},
@@ -8,9 +8,13 @@ use std::{
 };
 use zip::ZipArchive;
 mod analysis;
+mod stream;
 pub use analysis::{AnalyticsSpec, ReferenceSpec};
 const MAX_BYTES: usize = 16 * 1024 * 1024;
+// Separate limits: ZIP expansion, XML DOM size, and cloned cell materialization.
 const MAX_XML: usize = 64 * 1024 * 1024;
+const MAX_XML_PART: usize = 8 * 1024 * 1024;
+const MAX_MATERIALIZED: usize = 32 * 1024 * 1024;
 const MAX_ROWS: usize = 250_000;
 const MAX_COLS: usize = 128;
 const RULE: &str = "gl-native-v1";
@@ -75,6 +79,7 @@ struct Parsed {
     sheets: Vec<String>,
     kind: String,
     epoch1904: bool,
+    sheet_path: Option<String>,
 }
 fn err<T>(s: &str) -> Result<T> {
     Err(s.into())
@@ -113,15 +118,15 @@ fn hash(bytes: &[u8]) -> String {
 }
 fn xml_file(z: &mut ZipArchive<Cursor<&[u8]>>, name: &str, budget: &mut usize) -> Result<String> {
     let mut f = z.by_name(name).map_err(|_| "IMPORT_XLSX_STRUCTURE")?;
-    if f.size() > *budget as u64 {
+    if f.size() > (*budget).min(MAX_XML_PART) as u64 {
         return err("IMPORT_XLSX_LIMIT");
     }
     let mut s = String::new();
     f.by_ref()
-        .take((*budget + 1) as u64)
+        .take(((*budget).min(MAX_XML_PART) + 1) as u64)
         .read_to_string(&mut s)
         .map_err(|_| "IMPORT_XLSX_XML")?;
-    if s.len() > *budget || s.contains("<!DOCTYPE") || s.contains("<!ENTITY") {
+    if s.len() > (*budget).min(MAX_XML_PART) || s.contains("<!DOCTYPE") || s.contains("<!ENTITY") {
         return err("IMPORT_XLSX_LIMIT");
     }
     *budget -= s.len();
@@ -150,7 +155,10 @@ fn col_ref(r: &str) -> Result<usize> {
     }
     Ok(col - 1)
 }
-fn parsed_xlsx(bytes: &[u8], fmt: &ImportFormat) -> Result<(Vec<Raw>, Vec<String>, bool)> {
+fn parsed_xlsx(
+    bytes: &[u8],
+    fmt: &ImportFormat,
+) -> Result<(Vec<Raw>, Vec<String>, bool, Option<String>)> {
     let mut z = ZipArchive::new(Cursor::new(bytes)).map_err(|_| "IMPORT_XLSX_INVALID")?;
     if z.len() > 2048 {
         return err("IMPORT_XLSX_LIMIT");
@@ -170,8 +178,22 @@ fn parsed_xlsx(bytes: &[u8], fmt: &ImportFormat) -> Result<(Vec<Raw>, Vec<String
     let mut budget = MAX_XML;
     let wb = xml_file(&mut z, "xl/workbook.xml", &mut budget)?;
     let rel = xml_file(&mut z, "xl/_rels/workbook.xml.rels", &mut budget)?;
-    let w = Document::parse(&wb).map_err(|_| "IMPORT_XLSX_XML")?;
-    let r = Document::parse(&rel).map_err(|_| "IMPORT_XLSX_XML")?;
+    let w = Document::parse_with_options(
+        &wb,
+        ParsingOptions {
+            nodes_limit: 200_000,
+            ..Default::default()
+        },
+    )
+    .map_err(|_| "IMPORT_XLSX_XML")?;
+    let r = Document::parse_with_options(
+        &rel,
+        ParsingOptions {
+            nodes_limit: 200_000,
+            ..Default::default()
+        },
+    )
+    .map_err(|_| "IMPORT_XLSX_XML")?;
     let epoch = w
         .descendants()
         .find(|n| tag(*n, "workbookPr"))
@@ -225,7 +247,14 @@ fn parsed_xlsx(bytes: &[u8], fmt: &ImportFormat) -> Result<(Vec<Raw>, Vec<String
     } else {
         "<sst/>".into()
     };
-    let ss = Document::parse(&shared).map_err(|_| "IMPORT_XLSX_XML")?;
+    let ss = Document::parse_with_options(
+        &shared,
+        ParsingOptions {
+            nodes_limit: 200_000,
+            ..Default::default()
+        },
+    )
+    .map_err(|_| "IMPORT_XLSX_XML")?;
     let strings: Vec<String> = ss
         .descendants()
         .filter(|n| tag(*n, "si"))
@@ -237,10 +266,19 @@ fn parsed_xlsx(bytes: &[u8], fmt: &ImportFormat) -> Result<(Vec<Raw>, Vec<String
         })
         .collect();
     let sheet = xml_file(&mut z, &target, &mut budget)?;
-    let doc = Document::parse(&sheet).map_err(|_| "IMPORT_XLSX_XML")?;
+    let doc = Document::parse_with_options(
+        &sheet,
+        ParsingOptions {
+            nodes_limit: 300_000,
+            ..Default::default()
+        },
+    )
+    .map_err(|_| "IMPORT_XLSX_XML")?;
     let mut rows = Vec::new();
     let mut previous = 0;
+    let mut materialized = 0usize;
     for row in doc.descendants().filter(|n| tag(*n, "row")) {
+        crate::jobs::checkpoint(1)?;
         let physical: usize = row
             .attribute("r")
             .ok_or("IMPORT_XLSX_STRUCTURE")?
@@ -252,6 +290,12 @@ fn parsed_xlsx(bytes: &[u8], fmt: &ImportFormat) -> Result<(Vec<Raw>, Vec<String
         previous = physical;
         if rows.len() >= MAX_ROWS + 50 {
             return err("IMPORT_ROW_LIMIT");
+        }
+        materialized = materialized
+            .checked_add(std::mem::size_of::<Raw>())
+            .ok_or("IMPORT_XLSX_LIMIT")?;
+        if materialized > MAX_MATERIALIZED {
+            return err("IMPORT_XLSX_LIMIT");
         }
         let mut raw = Raw {
             row: physical,
@@ -302,6 +346,14 @@ fn parsed_xlsx(bytes: &[u8], fmt: &ImportFormat) -> Result<(Vec<Raw>, Vec<String
             if val.len() > 131072 {
                 return err("IMPORT_CELL_LIMIT");
             }
+            // Charge string allocation, sparse columns and per-cell bookkeeping before retaining values.
+            let slots = (col + 1).saturating_sub(raw.cells.len());
+            materialized = materialized
+                .checked_add(val.capacity() + slots * std::mem::size_of::<String>() + 96)
+                .ok_or("IMPORT_XLSX_LIMIT")?;
+            if materialized > MAX_MATERIALIZED {
+                return err("IMPORT_XLSX_LIMIT");
+            }
             raw.cells
                 .resize(raw.cells.len().max(col + 1), String::new());
             raw.cells[col] = val;
@@ -310,11 +362,14 @@ fn parsed_xlsx(bytes: &[u8], fmt: &ImportFormat) -> Result<(Vec<Raw>, Vec<String
             rows.push(raw)
         }
     }
-    Ok((rows, sheet_names, epoch))
+    Ok((rows, sheet_names, epoch, Some(target)))
 }
 fn validate_csv(data: &[u8], delimiter: u8) -> Result<()> {
     let mut state = 0; // start, unquoted, quoted, closed
-    for &b in data {
+    for (i, &b) in data.iter().enumerate() {
+        if i % 65536 == 0 {
+            crate::jobs::checkpoint(0)?;
+        }
         state = match (state, b) {
             (0, b'"') => 2,
             (0, b'\r' | b'\n') => 0,
@@ -342,7 +397,7 @@ fn parse(bytes: &[u8], kind: &str, fmt: &ImportFormat) -> Result<Parsed> {
     if !(1..=50).contains(&fmt.header_row) {
         return err("IMPORT_HEADER");
     }
-    let (mut rows, sheets, epoch) = if kind == "xlsx" {
+    let (mut rows, sheets, epoch, sheet_path) = if kind == "xlsx" {
         parsed_xlsx(bytes, fmt)?
     } else {
         let delimiter = match fmt.delimiter.as_str() {
@@ -373,6 +428,7 @@ fn parse(bytes: &[u8], kind: &str, fmt: &ImportFormat) -> Result<Parsed> {
             .from_reader(decoded.as_bytes());
         let mut rows = Vec::new();
         for (i, r) in reader.records().enumerate() {
+            crate::jobs::checkpoint(1)?;
             let r = r.map_err(|_| "IMPORT_CSV_INVALID")?;
             if i >= MAX_ROWS + 50 {
                 return err("IMPORT_ROW_LIMIT");
@@ -387,7 +443,7 @@ fn parse(bytes: &[u8], kind: &str, fmt: &ImportFormat) -> Result<Parsed> {
                 numeric: HashSet::new(),
             });
         }
-        (rows, vec![], false)
+        (rows, vec![], false, None)
     };
     let candidates=rows.iter().filter(|r|r.row<=50).map(|r|serde_json::json!({"row":r.row,"columns":r.cells.len(),"score":r.cells.iter().filter(|c|{let v=c.trim().to_lowercase(); ["compte","account","date","débit","debit","crédit","credit","libellé","montant","sens"].contains(&v.as_str())}).count()})).collect();
     let at = rows.iter().position(|r| r.row == fmt.header_row);
@@ -416,6 +472,7 @@ fn parse(bytes: &[u8], kind: &str, fmt: &ImportFormat) -> Result<Parsed> {
         sheets,
         kind: kind.into(),
         epoch1904: epoch,
+        sheet_path,
     })
 }
 fn money(v: &str, sep: &str, group: &str, scale: u32, signed: bool) -> Result<i64> {
@@ -604,6 +661,7 @@ fn normalize(
     let mut counts = BTreeMap::<String, usize>::new();
     let (mut debit, mut credit) = (0i128, 0i128);
     for r in &p.rows {
+        crate::jobs::checkpoint(1)?;
         let outcome = (|| -> Result<Entry> {
             if r.cells.len() > p.headers.len()
                 || p.kind == "csv" && r.cells.len() != p.headers.len()
@@ -656,7 +714,8 @@ fn normalize(
                     let n = amount(s.amount.unwrap(), false)?;
                     match get(s.direction.unwrap())
                         .trim()
-                        .to_ascii_uppercase()
+                        .to_uppercase()
+                        .replace("E\u{301}", "É")
                         .as_str()
                     {
                         "D" | "DEBIT" | "DÉBIT" => (n, 0),
@@ -818,8 +877,60 @@ impl Repository {
             "import_profile_saved",
             &id,
         )?;
+        crate::jobs::commit_barrier()?;
         db(tx.commit())?;
         Ok(id)
+    }
+    pub fn preview_import_balance(
+        &self,
+        mission: &str,
+        input: ImportSource,
+        spec: ImportSpec,
+        reference: ImportSource,
+        reference_spec: ReferenceSpec,
+    ) -> Result<serde_json::Value> {
+        let (start, end, currency) = self.import_scope(mission, true)?;
+        if spec.scale != if currency == "CDF" { 2 } else { 0 } {
+            return err("IMPORT_CURRENCY_SCALE");
+        }
+        let (_, bytes, kind) = source(input)?;
+        let p = parse(&bytes, &kind, &spec.format)?;
+        let (entries, report) = normalize(&p, &spec, &start, &end)?;
+        if report["status"] != "validated_unreconciled" {
+            return err("IMPORT_BLOCKED");
+        }
+        let b = analysis::prepare_balance(
+            &entries,
+            &bytes,
+            &p,
+            reference,
+            reference_spec,
+            spec.scale,
+            &start,
+            &end,
+            &currency,
+        )?;
+        Ok(serde_json::json!({"result":b.result,"sourceSha":hash(&b.bytes),"glSha":hash(&bytes)}))
+    }
+    pub fn commit_import_reconciled(
+        &mut self,
+        mission: &str,
+        input: ImportSource,
+        spec: ImportSpec,
+        expected_hash: &str,
+        reason: &str,
+        reference: ImportSource,
+        reference_spec: ReferenceSpec,
+        expected_reference_hash: &str,
+    ) -> Result<String> {
+        self.commit_import_inner(
+            mission,
+            input,
+            spec,
+            expected_hash,
+            reason,
+            Some((reference, reference_spec, expected_reference_hash)),
+        )
     }
     pub fn commit_import(
         &mut self,
@@ -828,6 +939,17 @@ impl Repository {
         spec: ImportSpec,
         expected_hash: &str,
         reason: &str,
+    ) -> Result<String> {
+        self.commit_import_inner(mission, input, spec, expected_hash, reason, None)
+    }
+    fn commit_import_inner(
+        &mut self,
+        mission: &str,
+        input: ImportSource,
+        spec: ImportSpec,
+        expected_hash: &str,
+        reason: &str,
+        reference: Option<(ImportSource, ReferenceSpec, &str)>,
     ) -> Result<String> {
         let (start, end, currency) = self.import_scope(mission, true)?;
         if spec.scale != if currency == "CDF" { 2 } else { 0 } {
@@ -844,6 +966,17 @@ impl Repository {
         if report["status"] != "validated_unreconciled" {
             return err("IMPORT_BLOCKED");
         }
+        let balance = if let Some((reference, rs, expected)) = reference {
+            let b = analysis::prepare_balance(
+                &entries, &bytes, &p, reference, rs, spec.scale, &start, &end, &currency,
+            )?;
+            if hash(&b.bytes) != expected {
+                return err("IMPORT_SOURCE_CHANGED");
+            }
+            Some(b)
+        } else {
+            None
+        };
         report["sha256"] = serde_json::json!(sha);
         report["currency"] = serde_json::json!(currency);
         report["headers"] = serde_json::json!(p.headers);
@@ -859,6 +992,7 @@ impl Repository {
         {
             let mut insert = db(tx.prepare("INSERT INTO import_entry(firm_id,mission_id,dataset_id,source_row,account,entry_date,label,debit_minor,credit_minor,journal,sequence_ref) VALUES(?,?,?,?,?,?,?,?,?,?,?)"))?;
             for e in entries {
+                crate::jobs::checkpoint(1)?;
                 db(insert.execute(params![
                     self.firm_id,
                     mission,
@@ -886,13 +1020,17 @@ impl Repository {
             "gl_dataset_committed",
             &id,
         )?;
+        if let Some(b) = balance.as_ref() {
+            analysis::insert_prepared_balance(&tx, &self.firm_id, &self.actor_id, mission, &id, b)?;
+        }
+        crate::jobs::commit_barrier()?;
         db(tx.commit())?;
         Ok(id)
     }
     pub fn import_datasets(&self, mission: &str) -> Result<serde_json::Value> {
         self.import_scope(mission, false)?;
-        let mut q=db(self.conn.prepare("SELECT id,version,file_name,sha256,row_count,debit_minor,credit_minor,scale,currency,reconciliation_reason,status,created_at FROM import_dataset WHERE firm_id=? AND mission_id=? ORDER BY version DESC LIMIT 100"))?;
-        let rows=db(q.query_map(params![self.firm_id,mission],|r|Ok(serde_json::json!({"id":r.get::<_,String>(0)?,"version":r.get::<_,i64>(1)?,"fileName":r.get::<_,String>(2)?,"sha256":r.get::<_,String>(3)?,"records":r.get::<_,i64>(4)?,"debitMinor":r.get::<_,String>(5)?,"creditMinor":r.get::<_,String>(6)?,"scale":r.get::<_,i64>(7)?,"currency":r.get::<_,String>(8)?,"reason":r.get::<_,String>(9)?,"status":r.get::<_,String>(10)?,"createdAt":r.get::<_,String>(11)?}))))?;
+        let mut q=db(self.conn.prepare("SELECT id,version,file_name,sha256,row_count,debit_minor,credit_minor,scale,currency,reconciliation_reason,status,created_at,source_chunked FROM import_dataset WHERE firm_id=? AND mission_id=? ORDER BY version DESC LIMIT 100"))?;
+        let rows=db(q.query_map(params![self.firm_id,mission],|r|Ok(serde_json::json!({"id":r.get::<_,String>(0)?,"version":r.get::<_,i64>(1)?,"fileName":r.get::<_,String>(2)?,"sha256":r.get::<_,String>(3)?,"records":r.get::<_,i64>(4)?,"debitMinor":r.get::<_,String>(5)?,"creditMinor":r.get::<_,String>(6)?,"scale":r.get::<_,i64>(7)?,"currency":r.get::<_,String>(8)?,"reason":r.get::<_,String>(9)?,"status":r.get::<_,String>(10)?,"createdAt":r.get::<_,String>(11)?,"sourceChunked":r.get::<_,i64>(12)?!=0}))))?;
         Ok(serde_json::json!(db(
             rows.collect::<rusqlite::Result<Vec<_>>>()
         )?))
@@ -918,7 +1056,7 @@ impl Repository {
         limit: usize,
     ) -> Result<serde_json::Value> {
         self.dataset_scope(mission, dataset)?;
-        if limit == 0 || limit > 100 || offset > MAX_ROWS {
+        if limit == 0 || limit > 100 || offset > 5_000_000 {
             return err("IMPORT_PAGE");
         }
         let account = text(account, 80, false)?;
@@ -951,9 +1089,96 @@ impl Repository {
             serde_json::json!({"total":total,"rows":db(rows.collect::<rusqlite::Result<Vec<_>>>())?}),
         )
     }
+    pub fn export_import_page(
+        &mut self,
+        mission: &str,
+        dataset: &str,
+        account: &str,
+        after: i64,
+    ) -> Result<serde_json::Value> {
+        self.dataset_scope(mission, dataset)?;
+        if after < 0 {
+            return err("IMPORT_PAGE");
+        }
+        let account = text(account, 80, false)?;
+        let mut writer = csv::WriterBuilder::new()
+            .delimiter(b';')
+            .from_writer(Vec::new());
+        if after == 0 {
+            writer
+                .write_record([
+                    "source_row",
+                    "compte",
+                    "date",
+                    "libelle",
+                    "debit_minor",
+                    "credit_minor",
+                    "journal",
+                    "reference",
+                ])
+                .map_err(|_| "IMPORT_EXPORT")?;
+        }
+        let mut last = after;
+        let mut count = 0;
+        fn safe(s: String) -> String {
+            if s.trim_start_matches(|c: char| c.is_whitespace() || c.is_control())
+                .starts_with(['=', '+', '-', '@'])
+                || s.starts_with(['\t', '\r', '\n'])
+            {
+                format!("'{s}")
+            } else {
+                s
+            }
+        }
+        {
+            let mut q=db(self.conn.prepare("SELECT source_row,account,entry_date,label,debit_minor,credit_minor,journal,sequence_ref FROM import_entry WHERE firm_id=? AND mission_id=? AND dataset_id=? AND source_row>? AND (?='' OR account=?) ORDER BY source_row LIMIT 5000"))?;
+            let mut rs = db(q.query(params![
+                self.firm_id,
+                mission,
+                dataset,
+                after,
+                account,
+                account
+            ]))?;
+            while let Some(r) = db(rs.next())? {
+                last = db(r.get(0))?;
+                let fields = [
+                    last.to_string(),
+                    safe(db(r.get(1))?),
+                    db(r.get(2))?,
+                    safe(db(r.get(3))?),
+                    db(r.get::<_, i64>(4))?.to_string(),
+                    db(r.get::<_, i64>(5))?.to_string(),
+                    safe(db(r.get(6))?),
+                    safe(db(r.get(7))?),
+                ];
+                writer.write_record(fields).map_err(|_| "IMPORT_EXPORT")?;
+                count += 1;
+            }
+        }
+        let bytes = writer.into_inner().map_err(|_| "IMPORT_EXPORT")?;
+        if after == 0 {
+            let tx = db(self.conn.transaction())?;
+            Self::event(
+                &tx,
+                &self.firm_id,
+                &self.actor_id,
+                Some(mission),
+                "gl_normalized_export_started",
+                dataset,
+            )?;
+            db(tx.commit())?;
+        }
+        Ok(
+            serde_json::json!({"contentBase64":STANDARD.encode(bytes),"next":last,"done":count<5000,"rows":count}),
+        )
+    }
     pub fn import_original(&mut self, mission: &str, dataset: &str) -> Result<serde_json::Value> {
         self.dataset_scope(mission, dataset)?;
-        let(name,sha,bytes):(String,String,Vec<u8>)=db(self.conn.query_row("SELECT file_name,sha256,source FROM import_dataset WHERE firm_id=? AND mission_id=? AND id=?",params![self.firm_id,mission,dataset],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))))?;
+        let(name,sha,bytes,chunked):(String,String,Vec<u8>,i64)=db(self.conn.query_row("SELECT file_name,sha256,source,source_chunked FROM import_dataset WHERE firm_id=? AND mission_id=? AND id=?",params![self.firm_id,mission,dataset],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))))?;
+        if chunked != 0 {
+            return err("IMPORT_CHUNKED_SOURCE");
+        };
         let bytes = Zeroizing::new(bytes);
         if hash(&bytes) != sha {
             return err("IMPORT_INTEGRITY");

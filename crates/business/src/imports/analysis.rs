@@ -1,7 +1,7 @@
 //! M3.5/6: immutable, reproducible reference comparisons and audit indicators.
 use super::*;
 use serde_json::{json, Value};
-const ANALYSIS_RULE: &str = "m3-analysis-v1";
+const ANALYSIS_RULE: &str = "m3-analysis-v2";
 const MAX_BANK: usize = 5000;
 const MAX_FINDINGS: usize = 20_000;
 #[derive(Clone, Serialize, Deserialize)]
@@ -151,7 +151,24 @@ fn validate_ref(s: &ReferenceSpec, start: &str, end: &str, currency: &str) -> Re
     }
     Ok(())
 }
+type Totals = BTreeMap<String, (i128, i128)>;
+fn add_total(t: &mut Totals, account: &str, d: i64, c: i64) -> Result<()> {
+    let q = t.entry(account.to_owned()).or_default();
+    q.0 += d as i128;
+    q.1 += c as i128;
+    if t.len() > 100_000 {
+        return err("RECON_ACCOUNT_LIMIT");
+    }
+    Ok(())
+}
 fn balance_report(gl: &[Gl], p: &Parsed, s: &ReferenceSpec, scale: u32) -> Result<Value> {
+    let mut totals = Totals::new();
+    for g in gl {
+        add_total(&mut totals, &g.account, g.debit, g.credit)?;
+    }
+    balance_from_totals(&totals, p, s, scale)
+}
+fn balance_from_totals(glm: &Totals, p: &Parsed, s: &ReferenceSpec, scale: u32) -> Result<Value> {
     let a = required(s.account)?;
     let d = required(s.debit)?;
     let c = required(s.credit)?;
@@ -164,13 +181,8 @@ fn balance_report(gl: &[Gl], p: &Parsed, s: &ReferenceSpec, scale: u32) -> Resul
     }
     compatible_cols(p, &cols)?;
     let mut refmap = BTreeMap::new();
-    let mut glm = BTreeMap::<String, (i128, i128)>::new();
-    for g in gl {
-        let q = glm.entry(g.account.clone()).or_default();
-        q.0 += g.debit as i128;
-        q.1 += g.credit as i128
-    }
     for r in &p.rows {
+        crate::jobs::checkpoint(1)?;
         row_check(p, r, &cols)?;
         if r.numeric.contains(&a) {
             return err("IMPORT_ACCOUNT_TEXT_REQUIRED");
@@ -180,11 +192,13 @@ fn balance_report(gl: &[Gl], p: &Parsed, s: &ReferenceSpec, scale: u32) -> Resul
         let credit = ref_money(r, c, s, scale, false)? as i128;
         let opening = s
             .opening
+            .filter(|&i| !cell(r, i).trim().is_empty())
             .map(|i| ref_money(r, i, s, scale, true))
             .transpose()?
             .map(i128::from);
         let closing = s
             .closing
+            .filter(|&i| !cell(r, i).trim().is_empty())
             .map(|i| ref_money(r, i, s, scale, true))
             .transpose()?
             .map(i128::from);
@@ -202,20 +216,30 @@ fn balance_report(gl: &[Gl], p: &Parsed, s: &ReferenceSpec, scale: u32) -> Resul
         glm.keys().chain(refmap.keys()).cloned().collect();
     let mut rows = vec![];
     let mut discrepancies = 0;
+    let mut missing_saldos = 0;
     for account in accounts {
         let g = glm.get(&account);
         let b = refmap.get(&account);
         let (gd, gc) = g.copied().unwrap_or_default();
         let (bd, bc) = b.map(|x| (x.1, x.2)).unwrap_or_default();
         let bridge = b.and_then(|x| Some(x.3? + x.1 - x.2 - x.4?));
-        let equal = g.is_some() && b.is_some() && gd == bd && gc == bc && bridge.unwrap_or(0) == 0;
+        let missing_saldo = s.opening.is_some() && b.is_some() && bridge.is_none();
+        if missing_saldo {
+            missing_saldos += 1;
+        }
+        let equal = g.is_some()
+            && b.is_some()
+            && gd == bd
+            && gc == bc
+            && !missing_saldo
+            && bridge.unwrap_or(0) == 0;
         if !equal {
             discrepancies += 1
         }
-        rows.push(json!({"account":account,"sourceRow":b.map(|x|x.0),"glDebit":gd.to_string(),"glCredit":gc.to_string(),"balanceDebit":bd.to_string(),"balanceCredit":bc.to_string(),"debitDifference":(gd-bd).to_string(),"creditDifference":(gc-bc).to_string(),"netDifference":(gd-gc-bd+bc).to_string(),"opening":b.and_then(|x|x.3).map(|v|v.to_string()),"closing":b.and_then(|x|x.4).map(|v|v.to_string()),"bridgeDifference":bridge.map(|v|v.to_string()),"status":if g.is_none(){"missing_gl"}else if b.is_none(){"missing_balance"}else if equal{"equal"}else{"difference"}}));
+        rows.push(json!({"account":account,"sourceRow":b.map(|x|x.0),"glDebit":gd.to_string(),"glCredit":gc.to_string(),"balanceDebit":bd.to_string(),"balanceCredit":bc.to_string(),"debitDifference":(gd-bd).to_string(),"creditDifference":(gc-bc).to_string(),"netDifference":(gd-gc-bd+bc).to_string(),"opening":b.and_then(|x|x.3).map(|v|v.to_string()),"closing":b.and_then(|x|x.4).map(|v|v.to_string()),"bridgeDifference":bridge.map(|v|v.to_string()),"status":if g.is_none(){"missing_gl"}else if b.is_none(){"missing_balance"}else if missing_saldo{"missing_open_close"}else if equal{"equal"}else{"difference"}}));
     }
     Ok(
-        json!({"kind":"balance","status":if discrepancies==0{"movement_equal"}else{"differences"},"accounts":rows.len(),"differences":discrepancies,"rows":rows,"openingClosingChecked":s.opening.is_some(),"interpretation":"Comparaison des mouvements D/C. Le pont ouverture + mouvements = clôture contrôle uniquement la balance indépendante."}),
+        json!({"kind":"balance","status":if discrepancies==0{"movement_equal"}else{"differences"},"accounts":rows.len(),"differences":discrepancies,"rows":rows,"openingClosingChecked":s.opening.is_some()&&missing_saldos==0,"missingOpeningClosing":missing_saldos,"interpretation":"Comparaison des mouvements D/C. Le pont ouverture + mouvements = clôture contrôle uniquement la balance indépendante."}),
     )
 }
 fn bank_report(gl: &[Gl], p: &Parsed, s: &ReferenceSpec, scale: u32) -> Result<Value> {
@@ -238,6 +262,7 @@ fn bank_report(gl: &[Gl], p: &Parsed, s: &ReferenceSpec, scale: u32) -> Result<V
     let mut by_amount = BTreeMap::<i64, Vec<(i64, i64)>>::new();
     let mut grows = vec![];
     for g in gl {
+        crate::jobs::checkpoint(1)?;
         let amount = g.debit - g.credit;
         by_amount
             .entry(amount)
@@ -253,6 +278,7 @@ fn bank_report(gl: &[Gl], p: &Parsed, s: &ReferenceSpec, scale: u32) -> Result<V
     let mut candidates = vec![];
     let mut candidate_count = 0u64;
     for r in &p.rows {
+        crate::jobs::checkpoint(1)?;
         row_check(p, r, &cols)?;
         let day = row_date(cell(r, d), &s.date_format, p.epoch1904)?;
         if day < s.period_start || day > s.period_end {
@@ -292,9 +318,161 @@ fn bank_report(gl: &[Gl], p: &Parsed, s: &ReferenceSpec, scale: u32) -> Result<V
         json!({"kind":"bank","status":"candidates_only","glRows":grows,"bankRows":bank,"candidates":candidates,"candidateCount":candidate_count,"candidateTruncated":candidate_count>MAX_FINDINGS as u64,"interpretation":"Candidats non confirmés. Appariement explicite, montants nets sens compte GL, fenêtre en jours."}),
     )
 }
+fn update_hash(h: &mut sha2::Sha256, g: &Gl) -> Result<()> {
+    h.update(
+        json_str(&(
+            &g.row,
+            &g.account,
+            &g.date,
+            &g.label,
+            g.debit,
+            g.credit,
+            &g.journal,
+            &g.sequence,
+        ))?
+        .as_bytes(),
+    );
+    h.update(b"\n");
+    Ok(())
+}
+fn population_hash(sha: &str, gl: &[Gl]) -> Result<String> {
+    let mut h = sha2::Sha256::new();
+    h.update(sha.as_bytes());
+    for g in gl {
+        crate::jobs::checkpoint(1)?;
+        update_hash(&mut h, g)?;
+    }
+    Ok(hex::encode(h.finalize()))
+}
+pub(super) struct BalanceAccumulator {
+    hash: sha2::Sha256,
+    totals: Totals,
+}
+impl BalanceAccumulator {
+    pub(super) fn new(sha: &str) -> Self {
+        let mut hash = sha2::Sha256::new();
+        hash.update(sha.as_bytes());
+        Self {
+            hash,
+            totals: Totals::new(),
+        }
+    }
+    pub(super) fn push(&mut self, e: &Entry) -> Result<()> {
+        let g = Gl {
+            row: e.source_row as i64,
+            account: e.account.clone(),
+            date: e.date.clone(),
+            label: e.label.clone(),
+            debit: e.debit_minor.parse().map_err(|_| "IMPORT_INTEGRITY")?,
+            credit: e.credit_minor.parse().map_err(|_| "IMPORT_INTEGRITY")?,
+            journal: e.journal.clone(),
+            sequence: e.sequence_ref.clone(),
+        };
+        update_hash(&mut self.hash, &g)?;
+        add_total(&mut self.totals, &g.account, g.debit, g.credit)
+    }
+    pub(super) fn finish(
+        self,
+        gl_sha: &str,
+        input: ImportSource,
+        spec: ReferenceSpec,
+        scale: u32,
+        start: &str,
+        end: &str,
+        currency: &str,
+    ) -> Result<PreparedBalance> {
+        validate_ref(&spec, start, end, currency)?;
+        if spec.kind != "balance" {
+            return err("RECON_KIND");
+        }
+        let (name, bytes, kind) = source(input)?;
+        if hash(&bytes) == gl_sha {
+            return err("RECON_CIRCULAR_SOURCE");
+        }
+        let parsed = parse(&bytes, &kind, &spec.format)?;
+        let result = balance_from_totals(&self.totals, &parsed, &spec, scale)?;
+        Ok(PreparedBalance {
+            parameters: json!(spec),
+            result,
+            name,
+            bytes,
+            population: hex::encode(self.hash.finalize()),
+        })
+    }
+}
+pub(super) struct PreparedBalance {
+    pub parameters: Value,
+    pub result: Value,
+    pub name: String,
+    pub bytes: Zeroizing<Vec<u8>>,
+    pub population: String,
+}
+pub(super) fn prepare_balance(
+    entries: &[Entry],
+    gl_source: &[u8],
+    gl_parsed: &Parsed,
+    input: ImportSource,
+    spec: ReferenceSpec,
+    scale: u32,
+    start: &str,
+    end: &str,
+    currency: &str,
+) -> Result<PreparedBalance> {
+    validate_ref(&spec, start, end, currency)?;
+    if spec.kind != "balance" {
+        return err("RECON_KIND");
+    }
+    let (name, bytes, kind) = source(input)?;
+    let p = parse(&bytes, &kind, &spec.format)?;
+    if hash(&bytes) == hash(gl_source) && (kind != "xlsx" || p.sheet_path == gl_parsed.sheet_path) {
+        return err("RECON_CIRCULAR_SOURCE");
+    }
+    let gl = entries
+        .iter()
+        .map(|e| {
+            Ok(Gl {
+                row: e.source_row as i64,
+                account: e.account.clone(),
+                date: e.date.clone(),
+                label: e.label.clone(),
+                debit: e.debit_minor.parse().map_err(|_| "IMPORT_INTEGRITY")?,
+                credit: e.credit_minor.parse().map_err(|_| "IMPORT_INTEGRITY")?,
+                journal: e.journal.clone(),
+                sequence: e.sequence_ref.clone(),
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let result = balance_report(&gl, &p, &spec, scale)?;
+    let population = population_hash(&hash(gl_source), &gl)?;
+    Ok(PreparedBalance {
+        parameters: json!(spec),
+        result,
+        name,
+        bytes,
+        population,
+    })
+}
+pub(super) fn insert_prepared_balance(
+    tx: &rusqlite::Transaction<'_>,
+    firm: &str,
+    actor: &str,
+    mission: &str,
+    dataset: &str,
+    b: &PreparedBalance,
+) -> Result<()> {
+    let run = id();
+    db(tx.execute("INSERT INTO data_run(id,firm_id,mission_id,dataset_id,kind,rule_version,population_sha,parameters,source_name,source_sha,source,result_json,result_sha,created_by) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",params![run,firm,mission,dataset,"balance",ANALYSIS_RULE,b.population,json_str(&b.parameters)?,b.name,hash(&b.bytes),b.bytes.as_slice(),json_str(&b.result)?,hash_json(&b.result)?,actor]))?;
+    Repository::event(tx, firm, actor, Some(mission), "data_run_created", &run)?;
+    Ok(())
+}
 // All results are stored with rule version, exact parameters, source + population hashes.
 impl Repository {
-    fn population(&self, mission: &str, dataset: &str) -> Result<(String, u32, Vec<Gl>)> {
+    fn population(
+        &self,
+        mission: &str,
+        dataset: &str,
+        account: &str,
+    ) -> Result<(String, u32, Vec<Gl>)> {
         self.dataset_scope(mission, dataset)?;
         let(sha,scale,count):(String,u32,i64)=db(self.conn.query_row("SELECT sha256,scale,row_count FROM import_dataset WHERE firm_id=? AND mission_id=? AND id=?",params![self.firm_id,mission,dataset],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))))?;
         let mut q=db(self.conn.prepare("SELECT source_row,account,entry_date,label,debit_minor,credit_minor,journal,sequence_ref FROM import_entry WHERE firm_id=? AND mission_id=? AND dataset_id=? ORDER BY source_row"))?;
@@ -310,30 +488,58 @@ impl Repository {
                 sequence: r.get(7)?,
             })
         }))?;
-        let gl = db(rows.collect::<rusqlite::Result<Vec<_>>>())?;
-        if gl.len() != count as usize {
-            return err("ANALYSIS_POPULATION_INTEGRITY");
-        }
-        // Hash canonical normalized data, not merely original file hash (same original can be mapped differently).
+        let mut gl = vec![];
         let mut h = sha2::Sha256::new();
         h.update(sha.as_bytes());
-        for g in &gl {
-            h.update(
-                json_str(&(
-                    &g.row,
-                    &g.account,
-                    &g.date,
-                    &g.label,
-                    g.debit,
-                    g.credit,
-                    &g.journal,
-                    &g.sequence,
-                ))?
-                .as_bytes(),
-            );
-            h.update(b"\n")
+        let mut read = 0i64;
+        for g in rows {
+            crate::jobs::checkpoint(1)?;
+            let g = db(g)?;
+            update_hash(&mut h, &g)?;
+            read += 1;
+            if g.account == account {
+                if gl.len() >= MAX_BANK {
+                    return err("RECON_BANK_LIMIT");
+                }
+                gl.push(g);
+            }
+        }
+        if read != count {
+            return err("ANALYSIS_POPULATION_INTEGRITY");
         }
         Ok((hex::encode(h.finalize()), scale, gl))
+    }
+    fn balance_population(&self, mission: &str, dataset: &str) -> Result<(String, u32, Totals)> {
+        self.dataset_scope(mission, dataset)?;
+        let(sha,scale,count):(String,u32,i64)=db(self.conn.query_row("SELECT sha256,scale,row_count FROM import_dataset WHERE firm_id=? AND mission_id=? AND id=?",params![self.firm_id,mission,dataset],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))))?;
+        let mut q=db(self.conn.prepare("SELECT source_row,account,entry_date,label,debit_minor,credit_minor,journal,sequence_ref FROM import_entry WHERE firm_id=? AND mission_id=? AND dataset_id=? ORDER BY source_row"))?;
+        let rows = db(q.query_map(params![self.firm_id, mission, dataset], |r| {
+            Ok(Gl {
+                row: r.get(0)?,
+                account: r.get(1)?,
+                date: r.get(2)?,
+                label: r.get(3)?,
+                debit: r.get(4)?,
+                credit: r.get(5)?,
+                journal: r.get(6)?,
+                sequence: r.get(7)?,
+            })
+        }))?;
+        let mut h = sha2::Sha256::new();
+        h.update(sha.as_bytes());
+        let mut totals = Totals::new();
+        let mut read = 0i64;
+        for g in rows {
+            crate::jobs::checkpoint(1)?;
+            let g = db(g)?;
+            update_hash(&mut h, &g)?;
+            add_total(&mut totals, &g.account, g.debit, g.credit)?;
+            read += 1;
+        }
+        if read != count {
+            return err("ANALYSIS_POPULATION_INTEGRITY");
+        }
+        Ok((hex::encode(h.finalize()), scale, totals))
     }
     fn save_run(
         &mut self,
@@ -372,6 +578,7 @@ impl Repository {
             "data_run_created",
             &run,
         )?;
+        crate::jobs::commit_barrier()?;
         db(tx.commit())?;
         Ok(run)
     }
@@ -384,15 +591,39 @@ impl Repository {
     ) -> Result<Value> {
         let (start, end, currency) = self.import_scope(mission, true)?;
         validate_ref(&spec, &start, &end, &currency)?;
-        let (pop, scale, gl) = self.population(mission, dataset)?;
+        self.dataset_scope(mission, dataset)?;
         let (name, bytes, kind) = source(input)?;
         let p = parse(&bytes, &kind, &spec.format)?;
+        let (gl_sha, gl_spec): (String, String) = db(self.conn.query_row(
+            "SELECT sha256,spec_json FROM import_dataset WHERE firm_id=? AND mission_id=? AND id=?",
+            params![self.firm_id, mission, dataset],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        ))?;
+        if hash(&bytes) == gl_sha {
+            if kind != "xlsx" {
+                return err("RECON_CIRCULAR_SOURCE");
+            }
+            let gl_spec: ImportSpec =
+                serde_json::from_str(&gl_spec).map_err(|_| "IMPORT_INTEGRITY")?;
+            let gl_parsed = parse(&bytes, "xlsx", &gl_spec.format)?;
+            if p.sheet_path == gl_parsed.sheet_path {
+                return err("RECON_CIRCULAR_SOURCE");
+            }
+        }
         if spec.date_format == "excel" && kind != "xlsx" {
             return err("IMPORT_RULES");
         }
-        let result = match spec.kind.as_str() {
-            "balance" => balance_report(&gl, &p, &spec, scale)?,
-            "bank" => bank_report(&gl, &p, &spec, scale)?,
+        let (pop, scale, result) = match spec.kind.as_str() {
+            "balance" => {
+                let (pop, scale, totals) = self.balance_population(mission, dataset)?;
+                let result = balance_from_totals(&totals, &p, &spec, scale)?;
+                (pop, scale, result)
+            }
+            "bank" => {
+                let (pop, scale, gl) = self.population(mission, dataset, &spec.bank_account)?;
+                let result = bank_report(&gl, &p, &spec, scale)?;
+                (pop, scale, result)
+            }
             _ => return err("RECON_KIND"),
         };
         let run = self.save_run(
@@ -578,43 +809,84 @@ impl Repository {
         Ok(id)
     }
 }
-fn analytics_report(gl: &[Gl], spec: &AnalyticsSpec, start: &str, end: &str) -> Result<Value> {
+fn analytics_report(
+    gl: impl Iterator<Item = Result<Gl>>,
+    spec: &AnalyticsSpec,
+    start: &str,
+    end: &str,
+) -> Result<Value> {
     if spec.cutoff_days > 31 || spec.near_days > 31 {
         return err("ANALYSIS_RULES");
     }
     let account = text(&spec.account, 80, false)?;
     let first = ordinal(start)?;
     let last = ordinal(end)?;
-    let mut exact = BTreeMap::<_, Vec<i64>>::new();
-    let mut near = BTreeMap::<_, Vec<(i64, i64)>>::new();
+    let mut exact = BTreeMap::<_, (usize, Vec<i64>)>::new();
+    let mut near = BTreeMap::<_, BTreeMap<i64, (i64, i64)>>::new();
+    let mut budget = 0usize;
     let mut journals = BTreeMap::<String, std::collections::BTreeSet<u64>>::new();
     let (mut count, mut missed, mut nonnumeric, mut cutoff_count) = (0, 0, 0, 0);
     let (mut debit, mut credit) = (0i128, 0i128);
     let mut digits = [0u64; 9];
     let mut cutoff = vec![];
-    for g in gl
-        .iter()
-        .filter(|g| account.is_empty() || g.account == account)
-    {
+    for g in gl {
+        let g = g?;
+        if !account.is_empty() && g.account != account {
+            continue;
+        }
+        crate::jobs::checkpoint(1)?;
         count += 1;
         debit += g.debit as i128;
         credit += g.credit as i128;
         let day = ordinal(&g.date)?;
-        exact
-            .entry((
-                &g.account,
-                &g.date,
-                &g.label,
-                g.debit,
-                g.credit,
-                &g.journal,
-                &g.sequence,
-            ))
-            .or_default()
-            .push(g.row);
-        near.entry((&g.account, g.debit, g.credit))
-            .or_default()
-            .push((day, g.row));
+        let key = (
+            g.account.clone(),
+            g.date.clone(),
+            g.label.clone(),
+            g.debit,
+            g.credit,
+            g.journal.clone(),
+            g.sequence.clone(),
+        );
+        use std::collections::btree_map::Entry as MapEntry;
+        let slot = match exact.entry(key) {
+            MapEntry::Occupied(e) => e.into_mut(),
+            MapEntry::Vacant(e) => {
+                budget += 900
+                    + g.account.len()
+                    + g.date.len()
+                    + g.label.len()
+                    + g.journal.len()
+                    + g.sequence.len();
+                e.insert((0, Vec::new()))
+            }
+        };
+        slot.0 += 1;
+        if slot.1.len() < 50 {
+            slot.1.push(g.row);
+        }
+        let key = (g.account.clone(), g.debit, g.credit);
+        let days = match near.entry(key) {
+            MapEntry::Occupied(e) => e.into_mut(),
+            MapEntry::Vacant(e) => {
+                budget += 256 + g.account.len();
+                e.insert(BTreeMap::new())
+            }
+        };
+        match days.entry(day) {
+            MapEntry::Occupied(mut e) => {
+                let v = e.get_mut();
+                v.0 = v.0.min(g.row);
+                v.1 = v.1.max(g.row)
+            }
+            MapEntry::Vacant(e) => {
+                budget += 96;
+                e.insert((g.row, g.row));
+            }
+        }
+        if budget > 64 * 1024 * 1024 {
+            return err("ANALYSIS_GROUP_LIMIT");
+        }
         if day - first < spec.cutoff_days as i64 || last - day < spec.cutoff_days as i64 {
             cutoff_count += 1;
             if cutoff.len() < MAX_FINDINGS {
@@ -630,36 +902,45 @@ fn analytics_report(gl: &[Gl], spec: &AnalyticsSpec, start: &str, end: &str) -> 
         if g.journal.is_empty() || g.sequence.is_empty() {
             missed += 1
         } else if let Ok(n) = g.sequence.parse::<u64>() {
-            journals
-                .entry(format!("{} / {}", g.journal, &g.date[..4]))
-                .or_default()
-                .insert(n);
+            let key = format!("{} / {}", g.journal, &g.date[..4]);
+            if !journals.contains_key(&key) {
+                budget += 256 + key.len()
+            }
+            if journals.entry(key).or_default().insert(n) {
+                budget += 48
+            }
+            if budget > 64 * 1024 * 1024 {
+                return err("ANALYSIS_GROUP_LIMIT");
+            }
         } else {
             nonnumeric += 1
         }
     }
     let mut dup = vec![];
     let mut dup_count = 0;
-    for ((a, d, l, db, cr, j, s), ids) in exact {
-        if ids.len() > 1 {
+    for ((a, d, l, db, cr, j, s), (n, ids)) in exact {
+        if n > 1 {
             dup_count += 1;
             if dup.len() < MAX_FINDINGS {
-                dup.push(json!({"account":a,"date":d,"label":l,"debitMinor":db.to_string(),"creditMinor":cr.to_string(),"journal":j,"sequence":s,"count":ids.len(),"sourceRows":ids.iter().take(50).collect::<Vec<_>>()}))
+                dup.push(json!({"account":a,"date":d,"label":l,"debitMinor":db.to_string(),"creditMinor":cr.to_string(),"journal":j,"sequence":s,"count":n,"sourceRows":ids}))
             }
         }
     }
     let mut near_pairs = vec![];
     let mut near_count = 0;
-    for ((a, d, c), mut ids) in near {
-        ids.sort_unstable();
-        for x in ids.windows(2) {
-            let delta = x[1].0 - x[0].0;
-            if delta > 0 && delta <= spec.near_days as i64 {
-                near_count += 1;
-                if near_pairs.len() < MAX_FINDINGS {
-                    near_pairs.push(json!({"account":a,"debitMinor":d.to_string(),"creditMinor":c.to_string(),"firstRow":x[0].1,"secondRow":x[1].1,"days":delta}))
+    for ((a, d, c), days) in near {
+        let mut previous: Option<(i64, i64)> = None;
+        for (day, (first_row, last_row)) in days {
+            if let Some((prev_day, prev_last)) = previous {
+                let delta = day - prev_day;
+                if delta > 0 && delta <= spec.near_days as i64 {
+                    near_count += 1;
+                    if near_pairs.len() < MAX_FINDINGS {
+                        near_pairs.push(json!({"account":a,"debitMinor":d.to_string(),"creditMinor":c.to_string(),"firstRow":prev_last,"secondRow":first_row,"days":delta}))
+                    }
                 }
             }
+            previous = Some((day, last_row));
         }
     }
     let mut gaps = vec![];
@@ -678,6 +959,9 @@ fn analytics_report(gl: &[Gl], spec: &AnalyticsSpec, start: &str, end: &str) -> 
             prev = Some(n)
         }
     }
+    if count == 0 {
+        return err("ANALYSIS_EMPTY_POPULATION");
+    }
     let eligible: u64 = digits.iter().sum();
     let expected = [
         30.103, 17.609, 12.494, 9.691, 7.918, 6.695, 5.799, 5.115, 4.576,
@@ -688,6 +972,49 @@ fn analytics_report(gl: &[Gl], spec: &AnalyticsSpec, start: &str, end: &str) -> 
     )
 }
 impl Repository {
+    fn analytics_population(
+        &self,
+        mission: &str,
+        dataset: &str,
+        spec: &AnalyticsSpec,
+        start: &str,
+        end: &str,
+    ) -> Result<(String, u32, Value)> {
+        self.dataset_scope(mission, dataset)?;
+        let(sha,scale,count):(String,u32,i64)=db(self.conn.query_row("SELECT sha256,scale,row_count FROM import_dataset WHERE firm_id=? AND mission_id=? AND id=?",params![self.firm_id,mission,dataset],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))))?;
+        let mut q=db(self.conn.prepare("SELECT source_row,account,entry_date,label,debit_minor,credit_minor,journal,sequence_ref FROM import_entry WHERE firm_id=? AND mission_id=? AND dataset_id=? ORDER BY source_row"))?;
+        let rows = db(q.query_map(params![self.firm_id, mission, dataset], |r| {
+            Ok(Gl {
+                row: r.get(0)?,
+                account: r.get(1)?,
+                date: r.get(2)?,
+                label: r.get(3)?,
+                debit: r.get(4)?,
+                credit: r.get(5)?,
+                journal: r.get(6)?,
+                sequence: r.get(7)?,
+            })
+        }))?;
+        let mut h = sha2::Sha256::new();
+        h.update(sha.as_bytes());
+        let mut read = 0i64;
+        let result = analytics_report(
+            rows.map(|r| {
+                crate::jobs::checkpoint(1)?;
+                let g = db(r)?;
+                update_hash(&mut h, &g)?;
+                read += 1;
+                Ok(g)
+            }),
+            spec,
+            start,
+            end,
+        )?;
+        if read != count {
+            return err("ANALYSIS_POPULATION_INTEGRITY");
+        }
+        Ok((hex::encode(h.finalize()), scale, result))
+    }
     pub fn analytics(
         &mut self,
         mission: &str,
@@ -695,8 +1022,8 @@ impl Repository {
         spec: AnalyticsSpec,
     ) -> Result<Value> {
         let (start, end, _) = self.import_scope(mission, true)?;
-        let (pop, scale, gl) = self.population(mission, dataset)?;
-        let result = analytics_report(&gl, &spec, &start, &end)?;
+        let (pop, scale, result) =
+            self.analytics_population(mission, dataset, &spec, &start, &end)?;
         let id = self.save_run(
             mission,
             dataset,
@@ -743,19 +1070,12 @@ impl Repository {
         if version != ANALYSIS_RULE {
             return err("ANALYSIS_RULE_VERSION");
         }
-        let (pop, scale, gl) = self.population(mission, dataset)?;
-        let (start, end, currency) = self.import_scope(mission, false)?;
-        let new_result = if kind == "analytics" {
-            analytics_report(
-                &gl,
-                &serde_json::from_value(p).map_err(|_| "ANALYSIS_INTEGRITY")?,
-                &start,
-                &end,
-            )?
-        } else {
+        if kind == "balance" {
             let spec: ReferenceSpec =
                 serde_json::from_value(p).map_err(|_| "ANALYSIS_INTEGRITY")?;
+            let (start, end, currency) = self.import_scope(mission, false)?;
             validate_ref(&spec, &start, &end, &currency)?;
+            let (pop, scale, totals) = self.balance_population(mission, dataset)?;
             let (name, _, bytes) = self.run_source(mission, dataset, run)?;
             let ext = if name.to_lowercase().ends_with(".xlsx") {
                 "xlsx"
@@ -763,12 +1083,33 @@ impl Repository {
                 "csv"
             };
             let parsed = parse(&bytes, ext, &spec.format)?;
-            if kind == "bank" {
-                bank_report(&gl, &parsed, &spec, scale)?
-            } else {
-                balance_report(&gl, &parsed, &spec, scale)?
-            }
+            let new_result = balance_from_totals(&totals, &parsed, &spec, scale)?;
+            return Ok(
+                json!({"matches":pop==old_pop&&hash_json(&new_result)?==hash_json(&result)?,"populationSha":pop,"resultSha":hash_json(&new_result)?,"ruleVersion":version}),
+            );
+        }
+        if kind == "analytics" {
+            let spec: AnalyticsSpec =
+                serde_json::from_value(p).map_err(|_| "ANALYSIS_INTEGRITY")?;
+            let (start, end, _) = self.import_scope(mission, false)?;
+            let (pop, _, new_result) =
+                self.analytics_population(mission, dataset, &spec, &start, &end)?;
+            return Ok(
+                json!({"matches":pop==old_pop&&hash_json(&new_result)?==hash_json(&result)?,"populationSha":pop,"resultSha":hash_json(&new_result)?,"ruleVersion":version}),
+            );
+        }
+        let spec: ReferenceSpec = serde_json::from_value(p).map_err(|_| "ANALYSIS_INTEGRITY")?;
+        let (pop, scale, gl) = self.population(mission, dataset, &spec.bank_account)?;
+        let (start, end, currency) = self.import_scope(mission, false)?;
+        validate_ref(&spec, &start, &end, &currency)?;
+        let (name, _, bytes) = self.run_source(mission, dataset, run)?;
+        let ext = if name.to_lowercase().ends_with(".xlsx") {
+            "xlsx"
+        } else {
+            "csv"
         };
+        let parsed = parse(&bytes, ext, &spec.format)?;
+        let new_result = bank_report(&gl, &parsed, &spec, scale)?;
         Ok(
             json!({"matches":pop==old_pop&&hash_json(&new_result)?==hash_json(&result)?,"populationSha":pop,"resultSha":hash_json(&new_result)?,"ruleVersion":version}),
         )

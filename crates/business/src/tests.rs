@@ -312,7 +312,7 @@ fn migration_from_real_v1_preserves_rows() {
     let (d, r) = setup();
     let file = d.path().join("business.db");
     // Remove only v2 objects within a temporary fixture to recreate a v1 schema.
-    r.conn.execute_batch("DROP TABLE analysis_note; DROP TABLE bank_allocation; DROP TABLE bank_match; DROP TABLE data_run; DROP TABLE import_entry; DROP TABLE import_dataset; DROP TABLE import_profile; DROP TRIGGER permanent_document_no_update; DROP TRIGGER permanent_document_no_delete; DROP TABLE permanent_document; DROP TRIGGER permanent_note_no_update; DROP TRIGGER permanent_note_no_delete; PRAGMA user_version=1;").unwrap();
+    r.conn.execute_batch("DROP TABLE import_source_chunk; DROP TABLE import_stage_chunk; DROP TABLE import_stage; ALTER TABLE import_dataset DROP COLUMN source_chunked; DROP TABLE analysis_note; DROP TABLE bank_allocation; DROP TABLE bank_match; DROP TABLE data_run; DROP TABLE import_entry; DROP TABLE import_dataset; DROP TABLE import_profile; DROP TRIGGER permanent_document_no_update; DROP TRIGGER permanent_document_no_delete; DROP TABLE permanent_document; DROP TRIGGER permanent_note_no_update; DROP TRIGGER permanent_note_no_delete; PRAGMA user_version=1;").unwrap();
     drop(r);
     // Write encrypted legacy rows directly, as the prior version did.
     let conn = Connection::open(&file).unwrap();
@@ -337,7 +337,7 @@ fn migration_from_real_v1_preserves_rows() {
         r.conn
             .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
             .unwrap(),
-        4
+        5
     );
     assert_eq!(r.add_permanent_version("legacy", "Notes V2").unwrap(), 2);
 }
@@ -741,7 +741,7 @@ fn import_xlsx_sheet_and_raw_exact_values() {
 fn migration_v2_to_v3_preserves_client_and_documents() {
     let (d, mut r) = setup();
     let c = r.add_client(client()).unwrap();
-    r.conn.execute_batch("DROP TABLE analysis_note; DROP TABLE bank_allocation; DROP TABLE bank_match; DROP TABLE data_run; DROP TABLE import_entry; DROP TABLE import_dataset; DROP TABLE import_profile; PRAGMA user_version=2;").unwrap();
+    r.conn.execute_batch("DROP TABLE import_source_chunk; DROP TABLE import_stage_chunk; DROP TABLE import_stage; ALTER TABLE import_dataset DROP COLUMN source_chunked; DROP TABLE analysis_note; DROP TABLE bank_allocation; DROP TABLE bank_match; DROP TABLE data_run; DROP TABLE import_entry; DROP TABLE import_dataset; DROP TABLE import_profile; PRAGMA user_version=2;").unwrap();
     drop(r);
     let r = Repository::open(
         &d.path().join("business.db"),
@@ -754,7 +754,7 @@ fn migration_v2_to_v3_preserves_client_and_documents() {
         r.conn
             .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
             .unwrap(),
-        4
+        5
     );
     assert_eq!(
         r.conn
@@ -932,7 +932,7 @@ fn analytics_exact_and_annotation() {
 fn migration_v3_to_v4_preserves_entries() {
     let (d, mut r) = setup();
     let (m, ds) = analysis_fixture(&mut r);
-    r.conn.execute_batch("DROP TABLE analysis_note; DROP TABLE bank_allocation; DROP TABLE bank_match; DROP TABLE data_run; ALTER TABLE import_entry DROP COLUMN journal; ALTER TABLE import_entry DROP COLUMN sequence_ref; PRAGMA user_version=3;").unwrap();
+    r.conn.execute_batch("DROP TABLE import_source_chunk; DROP TABLE import_stage_chunk; DROP TABLE import_stage; ALTER TABLE import_dataset DROP COLUMN source_chunked; DROP TABLE analysis_note; DROP TABLE bank_allocation; DROP TABLE bank_match; DROP TABLE data_run; ALTER TABLE import_entry DROP COLUMN journal; ALTER TABLE import_entry DROP COLUMN sequence_ref; PRAGMA user_version=3;").unwrap();
     drop(r);
     let mut r = Repository::open(
         &d.path().join("business.db"),
@@ -1000,4 +1000,532 @@ fn native_import_benchmark_100k() {
         "100000 rows: analyze {:?}, commit {:?}, analytics {:?}",
         parse, commit, analytics
     );
+}
+
+#[test]
+fn m38_same_source_and_empty_population_refused() {
+    let (_d, mut r) = setup();
+    let (m, ds) = analysis_fixture(&mut r);
+    let original = r.import_original(&m, &ds).unwrap();
+    let renamed = ImportSource {
+        file_name: "balance.csv".into(),
+        content_base64: original["contentBase64"].as_str().unwrap().into(),
+    };
+    let mut s = ref_spec("balance");
+    s.debit = Some(3);
+    s.credit = Some(4);
+    assert_eq!(
+        r.reconcile(&m, &ds, renamed, s).unwrap_err(),
+        "RECON_CIRCULAR_SOURCE"
+    );
+    assert_eq!(
+        r.analytics(
+            &m,
+            &ds,
+            AnalyticsSpec {
+                account: "INEXISTANT".into(),
+                cutoff_days: 7,
+                near_days: 3
+            }
+        )
+        .unwrap_err(),
+        "ANALYSIS_EMPTY_POPULATION"
+    );
+    assert!(r.data_runs(&m, &ds).unwrap().as_array().unwrap().is_empty());
+}
+#[test]
+fn m38_missing_balance_is_not_zero() {
+    let (_d, mut r) = setup();
+    let (m, ds) = analysis_fixture(&mut r);
+    let mut s = ref_spec("balance");
+    s.opening = Some(3);
+    s.closing = Some(4);
+    let x = r
+        .reconcile(
+            &m,
+            &ds,
+            import_source(
+                "balance.csv",
+                b"Compte;Debit;Credit;O;C\n521;220;0;;\n701;0;220;0;-220\n",
+            ),
+            s,
+        )
+        .unwrap();
+    assert_eq!(x["result"]["differences"], 1);
+    assert_eq!(x["result"]["openingClosingChecked"], false);
+    assert_eq!(x["result"]["rows"][0]["opening"], serde_json::Value::Null);
+    assert_eq!(x["result"]["rows"][0]["status"], "missing_open_close");
+}
+#[test]
+fn m38_unicode_directions() {
+    let (_d, mut r) = setup();
+    let m = active_import_mission(&mut r);
+    let mut s = import_spec();
+    s.format.header_row = 1;
+    s.mode = "direction".into();
+    s.debit = None;
+    s.credit = None;
+    s.amount = Some(3);
+    s.direction = Some(4);
+    let raw="Compte;Date;Libelle;Montant;Sens\n521;01/01/2026;A;10;débit\n701;01/01/2026;B;10;cre\u{301}dit\n";
+    let out = r
+        .analyze_import(&m, import_source("gl.csv", raw.as_bytes()), s)
+        .unwrap();
+    assert_eq!(out["status"], "validated_unreconciled");
+}
+#[test]
+fn m38_xlsx_shared_expansion_refused() {
+    use std::io::{Cursor, Write};
+    let (_d, mut r) = setup();
+    let m = active_import_mission(&mut r);
+    let mut z = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let options = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+    let wb = r#"<workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="GL" r:id="r1"/></sheets></workbook>"#;
+    let rel = r#"<Relationships><Relationship Id="r1" Type="x/worksheet" Target="worksheets/sheet1.xml"/></Relationships>"#;
+    let shared = format!("<sst><si><t>{}</t></si></sst>", "x".repeat(120_000));
+    let mut sheet = String::from("<worksheet><sheetData>");
+    for i in 1..=2000 {
+        sheet.push_str(&format!(
+            "<row r=\"{i}\"><c r=\"A{i}\" t=\"s\"><v>0</v></c></row>"
+        ))
+    }
+    sheet.push_str("</sheetData></worksheet>");
+    for (name, body) in [
+        ("xl/workbook.xml", wb),
+        ("xl/_rels/workbook.xml.rels", rel),
+        ("xl/sharedStrings.xml", &shared),
+        ("xl/worksheets/sheet1.xml", &sheet),
+    ] {
+        z.start_file(name, options).unwrap();
+        z.write_all(body.as_bytes()).unwrap();
+    }
+    let bytes = z.finish().unwrap().into_inner();
+    assert_eq!(
+        r.inspect_import(&m, import_source("expansion.xlsx", &bytes), import_format())
+            .unwrap_err(),
+        "IMPORT_XLSX_LIMIT"
+    );
+}
+#[test]
+fn m38_cancel_job_rolls_back_and_barrier() {
+    use std::sync::Arc;
+    let (_d, mut r) = setup();
+    let m = active_import_mission(&mut r);
+    let mut s = import_spec();
+    s.format.header_row = 1;
+    let data = b"Compte;Date;Libelle;Debit;Credit\n521;01/01/2026;A;10;\n701;01/01/2026;B;;10\n";
+    let report = r
+        .analyze_import(&m, import_source("gl.csv", data), s.clone())
+        .unwrap();
+    let ctrl = Arc::new(JobControl::new());
+    assert!(ctrl.cancel());
+    assert_eq!(
+        with_job(ctrl, || r.commit_import(
+            &m,
+            import_source("gl.csv", data),
+            s.clone(),
+            report["sha256"].as_str().unwrap(),
+            "Test"
+        ))
+        .unwrap_err(),
+        "JOB_CANCELLED"
+    );
+    assert!(r
+        .import_datasets(&m)
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .is_empty());
+    let ctrl = Arc::new(JobControl::new());
+    let c = ctrl.clone();
+    with_job(ctrl, || {
+        crate::jobs::commit_barrier()?;
+        assert!(!c.cancel());
+        Ok(())
+    })
+    .unwrap();
+}
+#[test]
+fn m38_precommit_balance_is_atomic_and_replayable() {
+    let (_d, mut r) = setup();
+    let m = active_import_mission(&mut r);
+    let mut s = import_spec();
+    s.format.header_row = 1;
+    let data = b"Compte;Date;Libelle;Debit;Credit\n521;01/01/2026;A;10;\n701;01/01/2026;B;;10\n";
+    let bal = b"Compte;Debit;Credit\n521;10;0\n701;0;10\n";
+    let p = r
+        .preview_import_balance(
+            &m,
+            import_source("gl.csv", data),
+            s.clone(),
+            import_source("balance.csv", bal),
+            ref_spec("balance"),
+        )
+        .unwrap();
+    assert_eq!(p["result"]["differences"], 0);
+    assert!(r
+        .import_datasets(&m)
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .is_empty());
+    assert!(r
+        .commit_import_reconciled(
+            &m,
+            import_source("gl.csv", data),
+            s.clone(),
+            p["glSha"].as_str().unwrap(),
+            "Périmètre testé",
+            import_source("balance.csv", bal),
+            ref_spec("balance"),
+            "bad"
+        )
+        .is_err());
+    assert!(r
+        .import_datasets(&m)
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .is_empty());
+    let ds = r
+        .commit_import_reconciled(
+            &m,
+            import_source("gl.csv", data),
+            s,
+            p["glSha"].as_str().unwrap(),
+            "Périmètre testé",
+            import_source("balance.csv", bal),
+            ref_spec("balance"),
+            p["sourceSha"].as_str().unwrap(),
+        )
+        .unwrap();
+    let runs = r.data_runs(&m, &ds).unwrap();
+    assert_eq!(runs.as_array().unwrap().len(), 1);
+    assert_eq!(
+        r.replay_run(&m, &ds, runs[0]["id"].as_str().unwrap())
+            .unwrap()["matches"],
+        true
+    );
+}
+fn stream_fixture(r: &mut Repository, m: &str, n: usize) -> String {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let header = b"Compte;Date;Libelle;Debit;Credit\n";
+    let pair = b"521;01/01/2026;A;100;\n701;01/01/2026;B;;100\n";
+    let len = header.len() + pair.len() * (n / 2);
+    let stage = r.begin_stage(m, "stream.csv", len).unwrap();
+    let mut chunk = header.to_vec();
+    let mut seq = 0;
+    let mut written = 0;
+    for _ in 0..n / 2 {
+        chunk.extend_from_slice(pair);
+        if chunk.len() >= 524288 {
+            let rest = chunk.split_off(524288);
+            written = r
+                .stage_chunk(m, &stage, seq, STANDARD.encode(&chunk))
+                .unwrap();
+            seq += 1;
+            chunk = rest;
+        }
+    }
+    if !chunk.is_empty() {
+        written = r
+            .stage_chunk(m, &stage, seq, STANDARD.encode(&chunk))
+            .unwrap()
+    }
+    assert_eq!(written, len);
+    stage
+}
+#[test]
+fn m38_stream_commit_and_original() {
+    let (_d, mut r) = setup();
+    let m = active_import_mission(&mut r);
+    let stage = stream_fixture(&mut r, &m, 30_000);
+    let mut s = import_spec();
+    s.format.header_row = 1;
+    let a = r.analyze_stage(&m, &stage, s.clone()).unwrap();
+    assert_eq!(a["records"], 30000);
+    assert_eq!(a["debitMinor"], "1500000");
+    assert!(r
+        .commit_stage(&m, &stage, s.clone(), "bad", "test")
+        .is_err());
+    assert!(r
+        .import_datasets(&m)
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .is_empty());
+    let ds = r
+        .commit_stage(&m, &stage, s, a["sha256"].as_str().unwrap(), "test")
+        .unwrap();
+    assert_eq!(
+        r.import_page(&m, &ds, "521", 0, 50).unwrap()["total"],
+        15000
+    );
+    let info = r.source_chunk_info(&m, &ds).unwrap();
+    assert_eq!(info["sha256"], a["sha256"]);
+    assert!(info["chunks"].as_u64().unwrap() > 1);
+    assert!(r.import_original(&m, &ds).is_err());
+    assert!(r.read_source_chunk(&m, &ds, 0).is_ok());
+    assert!(r.read_source_chunk("other", &ds, 0).is_err());
+    assert!(r.discard_stage(&m, &stage).is_err());
+}
+#[test]
+#[ignore]
+fn m38_stream_benchmark() {
+    use std::time::Instant;
+    let n: usize = std::env::var("AUDITOS_BENCH_ROWS")
+        .unwrap_or("100000".into())
+        .parse()
+        .unwrap();
+    let (_d, mut r) = setup();
+    let m = active_import_mission(&mut r);
+    let mut s = import_spec();
+    s.format.header_row = 1;
+    let t = Instant::now();
+    let stage = stream_fixture(&mut r, &m, n);
+    let upload = t.elapsed();
+    let t = Instant::now();
+    let a = r.analyze_stage(&m, &stage, s.clone()).unwrap();
+    let analyze = t.elapsed();
+    let t = Instant::now();
+    let ds = r
+        .commit_stage(&m, &stage, s, a["sha256"].as_str().unwrap(), "benchmark")
+        .unwrap();
+    let commit = t.elapsed();
+    assert_eq!(a["records"], n);
+    assert_eq!(a["debitMinor"], (n / 2 * 100).to_string());
+    assert_eq!(r.import_page(&m, &ds, "", 0, 50).unwrap()["total"], n);
+    assert_eq!(r.source_chunk_info(&m, &ds).unwrap()["sha256"], a["sha256"]);
+    let t = Instant::now();
+    let analytics = r
+        .analytics(
+            &m,
+            &ds,
+            AnalyticsSpec {
+                cutoff_days: 7,
+                near_days: 3,
+                account: "".into(),
+            },
+        )
+        .unwrap();
+    assert_eq!(analytics["result"]["records"], n);
+    assert_eq!(analytics["result"]["duplicateGroupCount"], 2);
+    let analytics_time = t.elapsed();
+    println!("stream {n} rows upload={upload:?} analyze={analyze:?} commit={commit:?} analytics={analytics_time:?}");
+}
+#[test]
+fn m38_stream_precommit_and_analytics() {
+    let (_d, mut r) = setup();
+    let m = active_import_mission(&mut r);
+    let stage = stream_fixture(&mut r, &m, 1000);
+    let mut s = import_spec();
+    s.format.header_row = 1;
+    let report = r.analyze_stage(&m, &stage, s.clone()).unwrap();
+    let bal = b"Compte;Debit;Credit\n521;50000;0\n701;0;50000\n";
+    let h = report["sha256"].as_str().unwrap();
+    let prev = r
+        .preview_stage_balance(
+            &m,
+            &stage,
+            s.clone(),
+            import_source("balance.csv", bal),
+            ref_spec("balance"),
+            h,
+        )
+        .unwrap();
+    assert_eq!(prev["result"]["differences"], 0);
+    let ds = r
+        .commit_stage_reconciled(
+            &m,
+            &stage,
+            s,
+            h,
+            "test",
+            import_source("balance.csv", bal),
+            ref_spec("balance"),
+            prev["sourceSha"].as_str().unwrap(),
+        )
+        .unwrap();
+    let runs = r.data_runs(&m, &ds).unwrap();
+    assert_eq!(
+        r.replay_run(&m, &ds, runs[0]["id"].as_str().unwrap())
+            .unwrap()["matches"],
+        true
+    );
+    let out = r
+        .analytics(
+            &m,
+            &ds,
+            AnalyticsSpec {
+                cutoff_days: 7,
+                near_days: 3,
+                account: "".into(),
+            },
+        )
+        .unwrap();
+    assert_eq!(out["result"]["records"], 1000);
+    assert_eq!(out["result"]["duplicateGroupCount"], 2);
+    assert_eq!(
+        r.replay_run(&m, &ds, out["id"].as_str().unwrap()).unwrap()["matches"],
+        true
+    );
+}
+#[test]
+fn m38_same_xlsx_different_sheet_and_alias() {
+    use std::io::{Cursor, Write};
+    let (_d, mut r) = setup();
+    let m = active_import_mission(&mut r);
+    let mut z = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let options = zip::write::SimpleFileOptions::default();
+    let wb = r#"<workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="GL" r:id="r1"/><sheet name="Alias" r:id="r1"/><sheet name="Balance" r:id="r2"/></sheets></workbook>"#;
+    let rel = r#"<Relationships><Relationship Id="r1" Type="x/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="r2" Type="x/worksheet" Target="worksheets/sheet2.xml"/></Relationships>"#;
+    let sheet = |rows: Vec<Vec<&str>>| {
+        let mut x = String::from("<worksheet><sheetData>");
+        for (i, row) in rows.iter().enumerate() {
+            x.push_str(&format!("<row r=\"{}\">", i + 1));
+            for (j, v) in row.iter().enumerate() {
+                x.push_str(&format!(
+                    "<c r=\"{}{}\" t=\"inlineStr\"><is><t>{}</t></is></c>",
+                    (b'A' + j as u8) as char,
+                    i + 1,
+                    v
+                ));
+            }
+            x.push_str("</row>")
+        }
+        x.push_str("</sheetData></worksheet>");
+        x
+    };
+    let gl = sheet(vec![
+        vec!["Compte", "Date", "Libelle", "Debit", "Credit"],
+        vec!["521", "01/01/2026", "A", "10", ""],
+        vec!["701", "01/01/2026", "B", "", "10"],
+    ]);
+    let bal = sheet(vec![
+        vec!["Compte", "Debit", "Credit"],
+        vec!["521", "10", "0"],
+        vec!["701", "0", "10"],
+    ]);
+    for (name, body) in [
+        ("xl/workbook.xml", wb),
+        ("xl/_rels/workbook.xml.rels", rel),
+        ("xl/worksheets/sheet1.xml", &gl),
+        ("xl/worksheets/sheet2.xml", &bal),
+    ] {
+        z.start_file(name, options).unwrap();
+        z.write_all(body.as_bytes()).unwrap()
+    }
+    let bytes = z.finish().unwrap().into_inner();
+    let mut s = import_spec();
+    s.format.header_row = 1;
+    let report = r
+        .analyze_import(&m, import_source("same.xlsx", &bytes), s.clone())
+        .unwrap();
+    let ds = r
+        .commit_import(
+            &m,
+            import_source("same.xlsx", &bytes),
+            s,
+            report["sha256"].as_str().unwrap(),
+            "test",
+        )
+        .unwrap();
+    let mut rs = ref_spec("balance");
+    rs.format.sheet = Some("Alias".into());
+    assert_eq!(
+        r.reconcile(&m, &ds, import_source("renamed.xlsx", &bytes), rs.clone())
+            .unwrap_err(),
+        "RECON_CIRCULAR_SOURCE"
+    );
+    rs.format.sheet = Some("Balance".into());
+    let result = r
+        .reconcile(&m, &ds, import_source("same.xlsx", &bytes), rs)
+        .unwrap();
+    assert_eq!(result["result"]["differences"], 0);
+}
+#[test]
+fn m38_cancel_during_stream_insert_preserves_stage() {
+    use std::sync::Arc;
+    let (_d, mut r) = setup();
+    let m = active_import_mission(&mut r);
+    let stage = stream_fixture(&mut r, &m, 30_000);
+    let mut s = import_spec();
+    s.format.header_row = 1;
+    let a = r.analyze_stage(&m, &stage, s.clone()).unwrap();
+    let job = Arc::new(JobControl::new());
+    let other = job.clone();
+    let watcher = std::thread::spawn(move || {
+        let t = std::time::Instant::now();
+        while t.elapsed() < std::time::Duration::from_secs(30) {
+            // first scan parse+normalization ~60k, second scan then inserts
+            if other.status()["processed"].as_u64().unwrap_or(0) > 65000 {
+                return other.cancel();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1))
+        }
+        false
+    });
+    let result = with_job(job, || {
+        r.commit_stage(&m, &stage, s, a["sha256"].as_str().unwrap(), "cancel")
+    });
+    assert!(watcher.join().unwrap());
+    assert_eq!(result.unwrap_err(), "JOB_CANCELLED");
+    assert!(r
+        .import_datasets(&m)
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        r.inspect_stage(
+            &m,
+            &stage,
+            ImportFormat {
+                header_row: 1,
+                ..import_format()
+            }
+        )
+        .unwrap()["records"],
+        30000
+    );
+    r.discard_stage(&m, &stage).unwrap();
+}
+#[test]
+fn m38_normalized_export_scope_and_formula_neutralization() {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let (_d, mut r) = setup();
+    let m = active_import_mission(&mut r);
+    let mut s = import_spec();
+    s.format.header_row = 1;
+    let data = b"Compte;Date;Libelle;Debit;Credit\n521;01/01/2026;=1+1;10;\n701;01/01/2026;B;;10\n";
+    let a = r
+        .analyze_import(&m, import_source("gl.csv", data), s.clone())
+        .unwrap();
+    let ds = r
+        .commit_import(
+            &m,
+            import_source("gl.csv", data),
+            s,
+            a["sha256"].as_str().unwrap(),
+            "test",
+        )
+        .unwrap();
+    let out = r.export_import_page(&m, &ds, "521", 0).unwrap();
+    let text = String::from_utf8(
+        STANDARD
+            .decode(out["contentBase64"].as_str().unwrap())
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(text.contains("debit_minor"));
+    assert!(text.contains("'=1+1"));
+    assert!(!text.contains(";701;"));
+    assert_eq!(out["rows"], 1);
+    assert!(r.export_import_page("other", &ds, "", 0).is_err());
+}
+#[test]
+fn m38_service_is_send_for_background_worker() {
+    fn check<T: Send>() {}
+    check::<LocalService>();
 }
