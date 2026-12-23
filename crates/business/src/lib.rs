@@ -306,10 +306,19 @@ impl Repository {
             db(tx.execute_batch(include_str!("../migrations/002_documents.sql")))?;
             db(tx.execute_batch(include_str!("../migrations/003_imports.sql")))?;
             db(tx.execute_batch(include_str!("../migrations/004_analysis.sql")))?;
-            db(tx.execute_batch(include_str!("../migrations/005_stream_import.sql")))?;
-            db(tx.execute_batch("PRAGMA user_version=5;"))?;
+            if version < 5 {
+                db(tx.execute_batch(include_str!("../migrations/005_stream_import.sql")))?;
+            }
+            db(tx.execute_batch(include_str!("../migrations/006_csv_provenance.sql")))?;
+            db(tx.execute_batch("PRAGMA user_version=6;"))?;
             db(tx.commit())?;
-        } else if version != 1 && version != 2 && version != 3 && version != 4 && version != 5 {
+        } else if version != 1
+            && version != 2
+            && version != 3
+            && version != 4
+            && version != 5
+            && version != 6
+        {
             return Err("BUSINESS_SCHEMA_UNSUPPORTED".into());
         }
         let count: i64 = db(conn.query_row("SELECT count(*) FROM firm", [], |r| r.get(0)))?;
@@ -320,7 +329,7 @@ impl Repository {
         if expected.is_some_and(|id| id != firm_id) {
             return Err("BUSINESS_BINDING_MISMATCH".into());
         }
-        if version == 1 || version == 2 || version == 3 || version == 4 {
+        if version == 1 || version == 2 || version == 3 || version == 4 || version == 5 {
             let tx = db(conn.transaction())?;
             if version == 1 {
                 db(tx.execute_batch(include_str!("../migrations/002_documents.sql")))?;
@@ -331,8 +340,11 @@ impl Repository {
             if version < 4 {
                 db(tx.execute_batch(include_str!("../migrations/004_analysis.sql")))?;
             }
-            db(tx.execute_batch(include_str!("../migrations/005_stream_import.sql")))?;
-            db(tx.execute_batch("PRAGMA user_version=5;"))?;
+            if version < 5 {
+                db(tx.execute_batch(include_str!("../migrations/005_stream_import.sql")))?;
+            }
+            db(tx.execute_batch(include_str!("../migrations/006_csv_provenance.sql")))?;
+            db(tx.execute_batch("PRAGMA user_version=6;"))?;
             db(tx.commit())?;
         }
         db(conn.execute("DELETE FROM import_stage WHERE firm_id=?", [&firm_id]))?;

@@ -337,7 +337,7 @@ fn migration_from_real_v1_preserves_rows() {
         r.conn
             .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
             .unwrap(),
-        5
+        6
     );
     assert_eq!(r.add_permanent_version("legacy", "Notes V2").unwrap(), 2);
 }
@@ -754,7 +754,7 @@ fn migration_v2_to_v3_preserves_client_and_documents() {
         r.conn
             .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
             .unwrap(),
-        5
+        6
     );
     assert_eq!(
         r.conn
@@ -932,7 +932,7 @@ fn analytics_exact_and_annotation() {
 fn migration_v3_to_v4_preserves_entries() {
     let (d, mut r) = setup();
     let (m, ds) = analysis_fixture(&mut r);
-    r.conn.execute_batch("DROP TABLE import_source_chunk; DROP TABLE import_stage_chunk; DROP TABLE import_stage; ALTER TABLE import_dataset DROP COLUMN source_chunked; DROP TABLE analysis_note; DROP TABLE bank_allocation; DROP TABLE bank_match; DROP TABLE data_run; ALTER TABLE import_entry DROP COLUMN journal; ALTER TABLE import_entry DROP COLUMN sequence_ref; PRAGMA user_version=3;").unwrap();
+    r.conn.execute_batch("DROP TABLE import_source_chunk; DROP TABLE import_stage_chunk; DROP TABLE import_stage; ALTER TABLE import_dataset DROP COLUMN source_chunked; DROP TABLE analysis_note; DROP TABLE bank_allocation; DROP TABLE bank_match; DROP TABLE data_run; ALTER TABLE import_entry DROP COLUMN source_record; ALTER TABLE import_entry DROP COLUMN journal; ALTER TABLE import_entry DROP COLUMN sequence_ref; PRAGMA user_version=3;").unwrap();
     drop(r);
     let mut r = Repository::open(
         &d.path().join("business.db"),
@@ -1268,7 +1268,7 @@ fn m38_stream_commit_and_original() {
     assert!(r.import_original(&m, &ds).is_err());
     assert!(r.read_source_chunk(&m, &ds, 0).is_ok());
     assert!(r.read_source_chunk("other", &ds, 0).is_err());
-    assert!(r.discard_stage(&m, &stage).is_err());
+    assert!(r.discard_stage(&m, &stage).is_ok());
 }
 #[test]
 #[ignore]
@@ -1528,4 +1528,316 @@ fn m38_normalized_export_scope_and_formula_neutralization() {
 fn m38_service_is_send_for_background_worker() {
     fn check<T: Send>() {}
     check::<LocalService>();
+}
+
+fn m39_upload(r: &mut Repository, m: &str, name: &str, bytes: &[u8]) -> String {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let stage = r.begin_stage(m, name, bytes.len()).unwrap();
+    for (seq, part) in bytes.chunks(524288).enumerate() {
+        r.stage_chunk(m, &stage, seq, STANDARD.encode(part))
+            .unwrap();
+    }
+    stage
+}
+
+#[test]
+fn m39_csv_physical_provenance_both_paths() {
+    let (_d, mut r) = setup();
+    let m = active_import_mission(&mut r);
+    let mut s = import_spec();
+    s.format.header_row = 1;
+    for (i, sep) in ["\n", "\r\n", "\r"].iter().enumerate() {
+        let csv=format!("Compte;Date;Libelle;Debit;Credit{sep}521;01/01/2026;\"A{sep}B\";10;{sep}{sep}701;01/01/2026;C;;10{sep}");
+        let name = format!("physical-{i}.csv");
+        let src = || import_source(&name, csv.as_bytes());
+        let a = r.analyze_import(&m, src(), s.clone()).unwrap();
+        assert_eq!(a["status"], "validated_unreconciled");
+        assert_eq!(a["preview"][0]["sourceRow"], 2);
+        assert_eq!(a["preview"][1]["sourceRow"], 5);
+        assert_eq!(a["preview"][1]["sourceRecord"], 3);
+        let stage = m39_upload(&mut r, &m, &name, csv.as_bytes());
+        let b = r.analyze_stage(&m, &stage, s.clone()).unwrap();
+        assert_eq!(a["preview"], b["preview"]);
+        assert_eq!(
+            r.inspect_stage(&m, &stage, s.format.clone()).unwrap()["preview"][1]["sourceRow"],
+            5
+        );
+        // Different sources per iteration; same original cannot be committed twice.
+        let ds = if i == 0 {
+            r.discard_stage(&m, &stage).unwrap();
+            r.commit_import(&m, src(), s.clone(), a["sha256"].as_str().unwrap(), "test")
+                .unwrap()
+        } else {
+            r.commit_stage(&m, &stage, s.clone(), b["sha256"].as_str().unwrap(), "test")
+                .unwrap()
+        };
+        let rows = r.import_page(&m, &ds, "", 0, 50).unwrap();
+        assert_eq!(rows["rows"][1]["sourceRow"], 5);
+        assert_eq!(rows["rows"][1]["sourceRecord"], 3);
+        let run = r
+            .analytics(
+                &m,
+                &ds,
+                AnalyticsSpec {
+                    cutoff_days: 7,
+                    near_days: 3,
+                    account: "".into(),
+                },
+            )
+            .unwrap();
+        assert_eq!(run["result"]["cutoffRows"][1]["sourceRow"], 5);
+    }
+    // Header after two blank physical lines (record number 1).
+    let raw=b"\r\n\r\nCompte;Date;Libelle;Debit;Credit\r\n521;01/01/2026;A;10;\r\n701;01/01/2026;B;;10\r\n";
+    s.format.header_row = 3;
+    let a = r
+        .analyze_import(&m, import_source("header.csv", raw), s.clone())
+        .unwrap();
+    assert_eq!(a["preview"][0]["sourceRow"], 4);
+    let stage = m39_upload(&mut r, &m, "header.csv", raw);
+    assert_eq!(
+        r.analyze_stage(&m, &stage, s).unwrap()["preview"],
+        a["preview"]
+    );
+    r.discard_stage(&m, &stage).unwrap();
+}
+
+#[test]
+fn m39_physical_line_at_stream_chunk_boundary() {
+    let (_d, mut r) = setup();
+    let m = active_import_mission(&mut r);
+    let mut s = import_spec();
+    s.format.header_row = 1;
+    let mut raw = b"Compte;Date;Libelle;Debit;Credit\r\n".to_vec();
+    let blanks = 524287 - raw.len();
+    raw.resize(524287, b'\n');
+    raw.extend_from_slice(b"\r\n521;01/01/2026;A;10;\r\n701;01/01/2026;B;;10\r\n");
+    let a = r
+        .analyze_import(&m, import_source("boundary.csv", &raw), s.clone())
+        .unwrap();
+    let stage = m39_upload(&mut r, &m, "boundary.csv", &raw);
+    let b = r.analyze_stage(&m, &stage, s).unwrap();
+    assert_eq!(a["preview"], b["preview"]);
+    assert_eq!(a["preview"][0]["sourceRow"], blanks + 3);
+    assert_eq!(a["preview"][0]["sourceRecord"], 2);
+}
+#[test]
+fn m39_pending_cleanup_idempotent_and_scoped() {
+    let (_d, mut r) = setup();
+    let m = active_import_mission(&mut r);
+    let stage = m39_upload(
+        &mut r,
+        &m,
+        "orphan.csv",
+        b"Compte;Date;Libelle;Debit;Credit\n",
+    );
+    assert_eq!(r.pending_stage(&m).unwrap()["id"], stage);
+    assert!(r.pending_stage("foreign").is_err());
+    assert!(r.discard_stage("foreign", &stage).is_err());
+    r.discard_stage(&m, &stage).unwrap();
+    r.discard_stage(&m, &stage).unwrap();
+    assert!(r.pending_stage(&m).unwrap().is_null());
+    let new = m39_upload(&mut r, &m, "new.csv", b"a;b\n");
+    assert_ne!(new, stage);
+    r.discard_stage(&m, &stage).unwrap();
+    assert_eq!(r.pending_stage(&m).unwrap()["id"], new);
+}
+
+#[test]
+fn m39_diverse_analytics_exact_on_disk() {
+    m39_diverse_fixture(100_000);
+}
+fn m39_diverse_fixture(n: usize) {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use std::time::Instant;
+    let (_d, mut r) = setup();
+    let m = active_import_mission(&mut r);
+    let mut s = import_spec();
+    s.format.header_row = 1;
+    s.journal = Some(5);
+    s.sequence_ref = Some(6);
+    let t = Instant::now();
+    let header = b"Compte;Date;Libelle;Debit;Credit;Journal;Piece\n";
+    let pair = |i: usize| {
+        format!(
+            "521;01/01/2026;Piece D {i};100;;BQ;{}\n701;02/01/2026;Piece C {i};;100;VE;{}\n",
+            i * 2 + 1,
+            i * 2 + 1
+        )
+    };
+    let size = header.len() + (0..n / 2).map(|i| pair(i).len()).sum::<usize>();
+    let stage = r.begin_stage(&m, "diverse.csv", size).unwrap();
+    let mut chunk = header.to_vec();
+    let mut seq = 0;
+    for i in 0..n / 2 {
+        chunk.extend_from_slice(pair(i).as_bytes());
+        if chunk.len() >= 524288 {
+            let rest = chunk.split_off(524288);
+            r.stage_chunk(&m, &stage, seq, STANDARD.encode(&chunk))
+                .unwrap();
+            chunk = rest;
+            seq += 1;
+        }
+    }
+    if !chunk.is_empty() {
+        assert_eq!(
+            r.stage_chunk(&m, &stage, seq, STANDARD.encode(&chunk))
+                .unwrap(),
+            size
+        );
+    }
+    let upload = t.elapsed();
+    let t = Instant::now();
+    let a = r.analyze_stage(&m, &stage, s.clone()).unwrap();
+    let analyze = t.elapsed();
+    let t = Instant::now();
+    let ds = r
+        .commit_stage(
+            &m,
+            &stage,
+            s,
+            a["sha256"].as_str().unwrap(),
+            "fixture diversifiee",
+        )
+        .unwrap();
+    let commit = t.elapsed();
+    let t = Instant::now();
+    let run = r
+        .analytics(
+            &m,
+            &ds,
+            AnalyticsSpec {
+                cutoff_days: 7,
+                near_days: 3,
+                account: "".into(),
+            },
+        )
+        .unwrap();
+    let analytics = t.elapsed();
+    assert_eq!(run["result"]["records"], n);
+    assert_eq!(run["result"]["debitMinor"], (n / 2 * 100).to_string());
+    assert_eq!(run["result"]["creditMinor"], (n / 2 * 100).to_string());
+    assert_eq!(run["result"]["duplicateGroupCount"], 0);
+    assert_eq!(run["result"]["sequenceGapCount"], n - 2);
+    assert_eq!(
+        run["result"]["sequenceGaps"].as_array().unwrap().len(),
+        (n - 2).min(20_000)
+    );
+    assert_eq!(run["result"]["cutoffCount"], n);
+    assert_eq!(run["result"]["nearPairCount"], 0);
+    assert_eq!(
+        r.conn
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE name LIKE 'analysis_work_%'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+        0
+    );
+    let replay = r.replay_run(&m, &ds, run["id"].as_str().unwrap()).unwrap();
+    assert_eq!(replay["matches"], true);
+    println!("diverse {n}: upload={upload:?} analyze={analyze:?} commit={commit:?} analytics={analytics:?}");
+}
+#[test]
+#[ignore]
+fn m39_diverse_benchmark() {
+    let n = std::env::var("AUDITOS_BENCH_ROWS")
+        .unwrap_or("1000000".into())
+        .parse()
+        .unwrap();
+    m39_diverse_fixture(n);
+}
+
+#[test]
+fn m39_cancel_analytics_rolls_back_encrypted_workspace() {
+    let (_d, mut r) = setup();
+    let m = active_import_mission(&mut r);
+    let stage = stream_fixture(&mut r, &m, 30_000);
+    let mut s = import_spec();
+    s.format.header_row = 1;
+    let a = r.analyze_stage(&m, &stage, s.clone()).unwrap();
+    let ds = r
+        .commit_stage(&m, &stage, s, a["sha256"].as_str().unwrap(), "test")
+        .unwrap();
+    let job = std::sync::Arc::new(JobControl::new());
+    let other = job.clone();
+    let watcher = std::thread::spawn(move || {
+        let t = std::time::Instant::now();
+        while t.elapsed() < std::time::Duration::from_secs(20) {
+            if other.status()["processed"].as_u64().unwrap_or(0) > 1000 {
+                return other.cancel();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        false
+    });
+    let spec = AnalyticsSpec {
+        cutoff_days: 7,
+        near_days: 3,
+        account: "".into(),
+    };
+    let result = with_job(job, || r.analytics(&m, &ds, spec.clone()));
+    assert!(watcher.join().unwrap());
+    assert_eq!(result.unwrap_err(), "JOB_CANCELLED");
+    assert_eq!(
+        r.conn
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE name LIKE 'analysis_work_%'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        r.conn
+            .query_row("SELECT count(*) FROM data_run", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        r.analytics(&m, &ds, spec).unwrap()["result"]["records"],
+        30000
+    );
+}
+
+#[test]
+fn m39_migrate_v5_preserves_legacy_provenance_and_replay() {
+    let (d, mut r) = setup();
+    let (m, ds) = analysis_fixture(&mut r);
+    let original = r.import_original(&m, &ds).unwrap();
+    let run = r
+        .analytics(
+            &m,
+            &ds,
+            AnalyticsSpec {
+                cutoff_days: 7,
+                near_days: 3,
+                account: "".into(),
+            },
+        )
+        .unwrap();
+    let id = run["id"].as_str().unwrap().to_string();
+    // Recreate v5 schema and metadata on a synthetic copy; original rows/bytes unchanged.
+    r.conn.execute_batch("DROP TRIGGER import_dataset_no_update; UPDATE import_dataset SET report_json=json_set(report_json,'$.ruleVersion','gl-native-v1'); CREATE TRIGGER import_dataset_no_update BEFORE UPDATE ON import_dataset BEGIN SELECT RAISE(ABORT,'DATASET_IMMUTABLE'); END; ALTER TABLE import_entry DROP COLUMN source_record; PRAGMA user_version=5;").unwrap();
+    // Existing v2 analytics results have the same canonical grouping semantics.
+    r.conn.execute_batch("DROP TRIGGER data_run_no_update; UPDATE data_run SET rule_version='m3-analysis-v2'; CREATE TRIGGER data_run_no_update BEFORE UPDATE ON data_run BEGIN SELECT RAISE(ABORT,'DATA_RUN_IMMUTABLE'); END;").unwrap();
+    drop(r);
+    let mut r = Repository::open(
+        &d.path().join("business.db"),
+        &derive_key(&[7; 32]),
+        &profile(),
+    )
+    .unwrap();
+    assert_eq!(
+        r.import_datasets(&m).unwrap()[0]["sourceRowKind"],
+        "legacy_record"
+    );
+    assert!(r.import_page(&m, &ds, "", 0, 50).unwrap()["rows"][0]["sourceRecord"].is_null());
+    assert_eq!(
+        r.import_original(&m, &ds).unwrap()["sha256"],
+        original["sha256"]
+    );
+    assert_eq!(r.replay_run(&m, &ds, &id).unwrap()["matches"], true);
 }

@@ -118,6 +118,9 @@ pub enum Request {
         seq: usize,
         content_base64: String,
     },
+    PendingStage {
+        mission_id: String,
+    },
     DiscardStage {
         mission_id: String,
         stage_id: String,
@@ -482,6 +485,7 @@ impl LocalService {
                 seq,
                 content_base64,
             } => val(r.stage_chunk(&mission_id, &stage_id, seq, content_base64)?),
+            Request::PendingStage { mission_id } => r.pending_stage(&mission_id),
             Request::DiscardStage {
                 mission_id,
                 stage_id,

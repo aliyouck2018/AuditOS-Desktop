@@ -178,7 +178,13 @@ fn scan(
         .delimiter(delim(fmt)?)
         .has_headers(false)
         .flexible(true)
-        .from_reader(Reader::new(conn, firm, mission, stage, delim(fmt)?));
+        .from_reader(PhysicalCsv::new(Reader::new(
+            conn,
+            firm,
+            mission,
+            stage,
+            delim(fmt)?,
+        )));
     let mut record = csv::ByteRecord::new();
     let mut row = 0;
     let mut headers = vec![];
@@ -251,14 +257,15 @@ fn scan(
         }
         crate::jobs::checkpoint(1)?;
         row += 1;
-        if row > MAX_STREAM_ROWS + fmt.header_row {
+        let physical = reader.get_mut().next_line()?;
+        if records >= MAX_STREAM_ROWS && physical > fmt.header_row {
             return err("IMPORT_ROW_LIMIT");
         }
         let values = cells(&record, fmt)?;
-        if row <= 50 {
-            candidates.push(json!({"row":row,"columns":values.len(),"score":values.iter().filter(|s|["compte","account","date","débit","debit","crédit","credit","libellé","montant","sens"].contains(&s.trim().to_lowercase().as_str())).count()}))
+        if physical <= 50 {
+            candidates.push(json!({"row":physical,"columns":values.len(),"score":values.iter().filter(|s|["compte","account","date","débit","debit","crédit","credit","libellé","montant","sens"].contains(&s.trim().to_lowercase().as_str())).count()}))
         }
-        if row == fmt.header_row {
+        if physical == fmt.header_row {
             if values.is_empty() || values.iter().all(|s| s.trim().is_empty()) {
                 return err("IMPORT_HEADER");
             }
@@ -268,17 +275,18 @@ fn scan(
             }
             continue;
         }
-        if row < fmt.header_row {
+        if physical < fmt.header_row {
             continue;
         }
         records += 1;
         if preview.len() < 12 {
-            preview.push(json!({"sourceRow":row,"cells":values}))
+            preview.push(json!({"sourceRow":physical,"sourceRecord":row,"cells":values}))
         }
         if spec.is_some() {
             batch_bytes += values.iter().map(|v| v.len() + 24).sum::<usize>();
             batch.push(Raw {
-                row,
+                row: physical,
+                record: Some(row),
                 cells: values,
                 formula: HashSet::new(),
                 numeric: HashSet::new(),
@@ -291,7 +299,7 @@ fn scan(
     }
     process(&headers, &mut batch)?;
     drop(process);
-    let read = reader.into_inner();
+    let read = reader.into_inner().inner;
     if read.total != expected || headers.is_empty() {
         return err("IMPORT_STAGE_INCOMPLETE");
     }
@@ -370,8 +378,16 @@ impl Repository {
         db(tx.commit())?;
         Ok(received + bytes.len())
     }
+    pub fn pending_stage(&self, mission: &str) -> Result<Value> {
+        self.import_scope(mission, true)?;
+        let pending:Option<(String,String,i64,i64)>=db(self.conn.query_row(
+            "SELECT id,file_name,expected_bytes,received_bytes FROM import_stage WHERE firm_id=? AND mission_id=?",
+            params![self.firm_id,mission],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional())?;
+        Ok(pending.map(|(id,name,size,received)|json!({"id":id,"fileName":name,"size":size,"received":received})).unwrap_or(Value::Null))
+    }
     pub fn discard_stage(&mut self, mission: &str, stage: &str) -> Result<()> {
-        self.stage_info(mission, stage, false)?;
+        // Idempotent, scoped cleanup: a commit or earlier cleanup may already have consumed it.
+        self.import_scope(mission, true)?;
         db(self.conn.execute(
             "DELETE FROM import_stage WHERE firm_id=? AND mission_id=? AND id=?",
             params![self.firm_id, mission, stage],
@@ -583,7 +599,7 @@ impl Repository {
             .as_ref()
             .map(|_| analysis::BalanceAccumulator::new(&first.sha));
         {
-            let mut insert=db(tx.prepare("INSERT INTO import_entry(firm_id,mission_id,dataset_id,source_row,account,entry_date,label,debit_minor,credit_minor,journal,sequence_ref) VALUES(?,?,?,?,?,?,?,?,?,?,?)"))?;
+            let mut insert=db(tx.prepare("INSERT INTO import_entry(firm_id,mission_id,dataset_id,source_row,account,entry_date,label,debit_minor,credit_minor,journal,sequence_ref,source_record) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)"))?;
             let second = scan(
                 &tx,
                 &self.firm_id,
@@ -615,7 +631,8 @@ impl Repository {
                                 .parse::<i64>()
                                 .map_err(|_| "IMPORT_INTEGRITY")?,
                             e.journal,
-                            e.sequence_ref
+                            e.sequence_ref,
+                            e.source_record.map(|v| v as i64)
                         ]))?;
                     }
                     Ok(())

@@ -1,7 +1,8 @@
 //! M3.5/6: immutable, reproducible reference comparisons and audit indicators.
 use super::*;
 use serde_json::{json, Value};
-const ANALYSIS_RULE: &str = "m3-analysis-v2";
+const ANALYSIS_RULE: &str = "m3-analysis-v3";
+const LEGACY_RULE: &str = "m3-analysis-v2";
 const MAX_BANK: usize = 5000;
 const MAX_FINDINGS: usize = 20_000;
 #[derive(Clone, Serialize, Deserialize)]
@@ -700,7 +701,7 @@ impl Repository {
         self.import_scope(mission, true)?;
         let (kind, p, result, _, version) = self.run_result(mission, dataset, run)?;
         if kind != "bank"
-            || version != ANALYSIS_RULE
+            || ![ANALYSIS_RULE, LEGACY_RULE].contains(&version.as_str())
             || gids.is_empty()
             || bids.is_empty()
             || gids.len() > 20
@@ -810,6 +811,7 @@ impl Repository {
     }
 }
 fn analytics_report(
+    work: &Connection,
     gl: impl Iterator<Item = Result<Gl>>,
     spec: &AnalyticsSpec,
     start: &str,
@@ -821,10 +823,21 @@ fn analytics_report(
     let account = text(&spec.account, 80, false)?;
     let first = ordinal(start)?;
     let last = ordinal(end)?;
-    let mut exact = BTreeMap::<_, (usize, Vec<i64>)>::new();
-    let mut near = BTreeMap::<_, BTreeMap<i64, (i64, i64)>>::new();
-    let mut budget = 0usize;
-    let mut journals = BTreeMap::<String, std::collections::BTreeSet<u64>>::new();
+    // Main SQLCipher database, not SQLite TEMP: all working pages are encrypted.
+    // Tables/indexes start empty and are populated incrementally in a rollback-only
+    // transaction, avoiding unbounded sort buffers and Rust maps.
+    db(work.execute_batch("
+        CREATE TABLE analysis_work_exact(account TEXT,date TEXT,label TEXT,debit INTEGER,credit INTEGER,journal TEXT,sequence TEXT,row INTEGER,
+            PRIMARY KEY(account,date,label,debit,credit,journal,sequence,row)) WITHOUT ROWID;
+        CREATE TABLE analysis_work_near(account TEXT,debit INTEGER,credit INTEGER,day INTEGER,first_row INTEGER,last_row INTEGER,
+            PRIMARY KEY(account,debit,credit,day)) WITHOUT ROWID;
+        CREATE TABLE analysis_work_sequence(journal TEXT,number TEXT,PRIMARY KEY(journal,number)) WITHOUT ROWID;
+    "))?;
+    let mut exact_insert =
+        db(work.prepare("INSERT INTO analysis_work_exact VALUES(?,?,?,?,?,?,?,?)"))?;
+    let mut near_insert = db(work.prepare("INSERT INTO analysis_work_near VALUES(?,?,?,?,?,?) ON CONFLICT(account,debit,credit,day) DO UPDATE SET first_row=min(first_row,excluded.first_row),last_row=max(last_row,excluded.last_row)"))?;
+    let mut sequence_insert =
+        db(work.prepare("INSERT OR IGNORE INTO analysis_work_sequence VALUES(?,?)"))?;
     let (mut count, mut missed, mut nonnumeric, mut cutoff_count) = (0, 0, 0, 0);
     let (mut debit, mut credit) = (0i128, 0i128);
     let mut digits = [0u64; 9];
@@ -839,54 +852,10 @@ fn analytics_report(
         debit += g.debit as i128;
         credit += g.credit as i128;
         let day = ordinal(&g.date)?;
-        let key = (
-            g.account.clone(),
-            g.date.clone(),
-            g.label.clone(),
-            g.debit,
-            g.credit,
-            g.journal.clone(),
-            g.sequence.clone(),
-        );
-        use std::collections::btree_map::Entry as MapEntry;
-        let slot = match exact.entry(key) {
-            MapEntry::Occupied(e) => e.into_mut(),
-            MapEntry::Vacant(e) => {
-                budget += 900
-                    + g.account.len()
-                    + g.date.len()
-                    + g.label.len()
-                    + g.journal.len()
-                    + g.sequence.len();
-                e.insert((0, Vec::new()))
-            }
-        };
-        slot.0 += 1;
-        if slot.1.len() < 50 {
-            slot.1.push(g.row);
-        }
-        let key = (g.account.clone(), g.debit, g.credit);
-        let days = match near.entry(key) {
-            MapEntry::Occupied(e) => e.into_mut(),
-            MapEntry::Vacant(e) => {
-                budget += 256 + g.account.len();
-                e.insert(BTreeMap::new())
-            }
-        };
-        match days.entry(day) {
-            MapEntry::Occupied(mut e) => {
-                let v = e.get_mut();
-                v.0 = v.0.min(g.row);
-                v.1 = v.1.max(g.row)
-            }
-            MapEntry::Vacant(e) => {
-                budget += 96;
-                e.insert((g.row, g.row));
-            }
-        }
-        if budget > 64 * 1024 * 1024 {
-            return err("ANALYSIS_GROUP_LIMIT");
-        }
+        db(exact_insert.execute(params![
+            g.account, g.date, g.label, g.debit, g.credit, g.journal, g.sequence, g.row
+        ]))?;
+        db(near_insert.execute(params![g.account, g.debit, g.credit, day, g.row, g.row]))?;
         if day - first < spec.cutoff_days as i64 || last - day < spec.cutoff_days as i64 {
             cutoff_count += 1;
             if cutoff.len() < MAX_FINDINGS {
@@ -902,61 +871,110 @@ fn analytics_report(
         if g.journal.is_empty() || g.sequence.is_empty() {
             missed += 1
         } else if let Ok(n) = g.sequence.parse::<u64>() {
+            // A fixed-width decimal text preserves the full u64 range and numeric order.
             let key = format!("{} / {}", g.journal, &g.date[..4]);
-            if !journals.contains_key(&key) {
-                budget += 256 + key.len()
-            }
-            if journals.entry(key).or_default().insert(n) {
-                budget += 48
-            }
-            if budget > 64 * 1024 * 1024 {
-                return err("ANALYSIS_GROUP_LIMIT");
-            }
+            db(sequence_insert.execute(params![key, format!("{n:020}")]))?;
         } else {
             nonnumeric += 1
         }
     }
+    drop(exact_insert);
+    drop(near_insert);
+    drop(sequence_insert);
     let mut dup = vec![];
     let mut dup_count = 0;
-    for ((a, d, l, db, cr, j, s), (n, ids)) in exact {
+    // Ordered primary-key scans: only the current group's key/count and 50 source IDs.
+    type ExactKey = (String, String, String, i64, i64, String, String);
+    let emit = |key: ExactKey,
+                n: usize,
+                ids: Vec<i64>,
+                dup: &mut Vec<Value>,
+                dup_count: &mut usize| {
         if n > 1 {
-            dup_count += 1;
+            *dup_count += 1;
             if dup.len() < MAX_FINDINGS {
+                let (a, d, l, db, cr, j, s) = key;
                 dup.push(json!({"account":a,"date":d,"label":l,"debitMinor":db.to_string(),"creditMinor":cr.to_string(),"journal":j,"sequence":s,"count":n,"sourceRows":ids}))
             }
+        }
+    };
+    {
+        let mut q=db(work.prepare("SELECT account,date,label,debit,credit,journal,sequence,row FROM analysis_work_exact ORDER BY account,date,label,debit,credit,journal,sequence,row"))?;
+        let mut rs = db(q.query([]))?;
+        let mut previous: Option<ExactKey> = None;
+        let mut n = 0;
+        let mut ids = Vec::new();
+        while let Some(r) = db(rs.next())? {
+            crate::jobs::checkpoint(1)?;
+            let key: ExactKey = (
+                db(r.get(0))?,
+                db(r.get(1))?,
+                db(r.get(2))?,
+                db(r.get(3))?,
+                db(r.get(4))?,
+                db(r.get(5))?,
+                db(r.get(6))?,
+            );
+            if previous.as_ref() != Some(&key) {
+                if let Some(old) = previous.replace(key) {
+                    emit(old, n, std::mem::take(&mut ids), &mut dup, &mut dup_count);
+                }
+                n = 0;
+            }
+            n += 1;
+            if ids.len() < 50 {
+                ids.push(db(r.get(7))?);
+            }
+        }
+        if let Some(old) = previous {
+            emit(old, n, ids, &mut dup, &mut dup_count);
         }
     }
     let mut near_pairs = vec![];
     let mut near_count = 0;
-    for ((a, d, c), days) in near {
-        let mut previous: Option<(i64, i64)> = None;
-        for (day, (first_row, last_row)) in days {
-            if let Some((prev_day, prev_last)) = previous {
-                let delta = day - prev_day;
-                if delta > 0 && delta <= spec.near_days as i64 {
+    {
+        let mut q=db(work.prepare("SELECT account,debit,credit,day,first_row,last_row FROM analysis_work_near ORDER BY account,debit,credit,day"))?;
+        let mut rs = db(q.query([]))?;
+        let mut previous: Option<((String, i64, i64), i64, i64)> = None;
+        while let Some(r) = db(rs.next())? {
+            crate::jobs::checkpoint(1)?;
+            let key: (String, i64, i64) = (db(r.get(0))?, db(r.get(1))?, db(r.get(2))?);
+            let day: i64 = db(r.get(3))?;
+            let first_row: i64 = db(r.get(4))?;
+            let last_row: i64 = db(r.get(5))?;
+            if let Some((prev_key, prev_day, prev_last)) = &previous {
+                let delta = day - *prev_day;
+                if prev_key == &key && delta > 0 && delta <= spec.near_days as i64 {
                     near_count += 1;
                     if near_pairs.len() < MAX_FINDINGS {
-                        near_pairs.push(json!({"account":a,"debitMinor":d.to_string(),"creditMinor":c.to_string(),"firstRow":prev_last,"secondRow":first_row,"days":delta}))
+                        near_pairs.push(json!({"account":key.0,"debitMinor":key.1.to_string(),"creditMinor":key.2.to_string(),"firstRow":prev_last,"secondRow":first_row,"days":delta}));
                     }
                 }
             }
-            previous = Some((day, last_row));
+            previous = Some((key, day, last_row));
         }
     }
     let mut gaps = vec![];
     let mut gap_count = 0;
-    for (j, ns) in journals {
-        let mut prev: Option<u64> = None;
-        for n in ns {
-            if let Some(p) = prev {
-                if n - p > 1 {
+    {
+        let mut q = db(work
+            .prepare("SELECT journal,number FROM analysis_work_sequence ORDER BY journal,number"))?;
+        let mut rs = db(q.query([]))?;
+        let mut previous: Option<(String, u64)> = None;
+        while let Some(r) = db(rs.next())? {
+            crate::jobs::checkpoint(1)?;
+            let j: String = db(r.get(0))?;
+            let num: String = db(r.get(1))?;
+            let n: u64 = num.parse().map_err(|_| "ANALYSIS_INTEGRITY")?;
+            if let Some((old, p)) = &previous {
+                if old == &j && n - *p > 1 {
                     gap_count += 1;
                     if gaps.len() < MAX_FINDINGS {
-                        gaps.push(json!({"journal":j,"firstMissing":(p+1).to_string(),"lastMissing":(n-1).to_string()}))
+                        gaps.push(json!({"journal":j,"firstMissing":(p+1).to_string(),"lastMissing":(n-1).to_string()}));
                     }
                 }
             }
-            prev = Some(n)
+            previous = Some((j, n));
         }
     }
     if count == 0 {
@@ -982,7 +1000,8 @@ impl Repository {
     ) -> Result<(String, u32, Value)> {
         self.dataset_scope(mission, dataset)?;
         let(sha,scale,count):(String,u32,i64)=db(self.conn.query_row("SELECT sha256,scale,row_count FROM import_dataset WHERE firm_id=? AND mission_id=? AND id=?",params![self.firm_id,mission,dataset],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))))?;
-        let mut q=db(self.conn.prepare("SELECT source_row,account,entry_date,label,debit_minor,credit_minor,journal,sequence_ref FROM import_entry WHERE firm_id=? AND mission_id=? AND dataset_id=? ORDER BY source_row"))?;
+        let work = db(self.conn.unchecked_transaction())?;
+        let mut q=db(work.prepare("SELECT source_row,account,entry_date,label,debit_minor,credit_minor,journal,sequence_ref FROM import_entry WHERE firm_id=? AND mission_id=? AND dataset_id=? ORDER BY source_row"))?;
         let rows = db(q.query_map(params![self.firm_id, mission, dataset], |r| {
             Ok(Gl {
                 row: r.get(0)?,
@@ -999,6 +1018,7 @@ impl Repository {
         h.update(sha.as_bytes());
         let mut read = 0i64;
         let result = analytics_report(
+            &work,
             rows.map(|r| {
                 crate::jobs::checkpoint(1)?;
                 let g = db(r)?;
@@ -1010,6 +1030,8 @@ impl Repository {
             start,
             end,
         )?;
+        drop(q);
+        db(work.rollback())?;
         if read != count {
             return err("ANALYSIS_POPULATION_INTEGRITY");
         }
@@ -1067,7 +1089,7 @@ impl Repository {
     }
     pub fn replay_run(&self, mission: &str, dataset: &str, run: &str) -> Result<Value> {
         let (kind, p, result, old_pop, version) = self.run_result(mission, dataset, run)?;
-        if version != ANALYSIS_RULE {
+        if ![ANALYSIS_RULE, LEGACY_RULE].contains(&version.as_str()) {
             return err("ANALYSIS_RULE_VERSION");
         }
         if kind == "balance" {
@@ -1082,7 +1104,7 @@ impl Repository {
             } else {
                 "csv"
             };
-            let parsed = parse(&bytes, ext, &spec.format)?;
+            let parsed = parse_with_row_mode(&bytes, ext, &spec.format, version == LEGACY_RULE)?;
             let new_result = balance_from_totals(&totals, &parsed, &spec, scale)?;
             return Ok(
                 json!({"matches":pop==old_pop&&hash_json(&new_result)?==hash_json(&result)?,"populationSha":pop,"resultSha":hash_json(&new_result)?,"ruleVersion":version}),
@@ -1108,7 +1130,7 @@ impl Repository {
         } else {
             "csv"
         };
-        let parsed = parse(&bytes, ext, &spec.format)?;
+        let parsed = parse_with_row_mode(&bytes, ext, &spec.format, version == LEGACY_RULE)?;
         let new_result = bank_report(&gl, &parsed, &spec, scale)?;
         Ok(
             json!({"matches":pop==old_pop&&hash_json(&new_result)?==hash_json(&result)?,"populationSha":pop,"resultSha":hash_json(&new_result)?,"ruleVersion":version}),

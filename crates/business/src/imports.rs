@@ -17,7 +17,7 @@ const MAX_XML_PART: usize = 8 * 1024 * 1024;
 const MAX_MATERIALIZED: usize = 32 * 1024 * 1024;
 const MAX_ROWS: usize = 250_000;
 const MAX_COLS: usize = 128;
-const RULE: &str = "gl-native-v1";
+const RULE: &str = "gl-native-v2";
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ImportSource {
@@ -56,6 +56,7 @@ pub struct ImportSpec {
 #[derive(Clone)]
 struct Raw {
     row: usize,
+    record: Option<usize>,
     cells: Vec<String>,
     formula: HashSet<usize>,
     numeric: HashSet<usize>,
@@ -64,6 +65,8 @@ struct Raw {
 #[serde(rename_all = "camelCase")]
 struct Entry {
     source_row: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_record: Option<usize>,
     account: String,
     date: String,
     label: String,
@@ -299,6 +302,7 @@ fn parsed_xlsx(
         }
         let mut raw = Raw {
             row: physical,
+            record: None,
             cells: vec![],
             formula: HashSet::new(),
             numeric: HashSet::new(),
@@ -393,7 +397,67 @@ fn validate_csv(data: &[u8], delimiter: u8) -> Result<()> {
     }
     Ok(())
 }
+// Track physical starts of nonblank CSV records while the csv crate consumes bytes.
+// Validated quoting means escaped double quotes toggle twice; CRLF is one physical
+// newline even when a chunk boundary falls between CR and LF.
+struct PhysicalCsv<R> {
+    inner: R,
+    line: usize,
+    at_start: bool,
+    quoted: bool,
+    prev_cr: bool,
+    starts: std::collections::VecDeque<usize>,
+}
+impl<R: Read> PhysicalCsv<R> {
+    fn new(inner: R) -> Self {
+        Self {
+            inner,
+            line: 1,
+            at_start: true,
+            quoted: false,
+            prev_cr: false,
+            starts: Default::default(),
+        }
+    }
+    fn next_line(&mut self) -> Result<usize> {
+        self.starts
+            .pop_front()
+            .ok_or("IMPORT_CSV_PROVENANCE".into())
+    }
+}
+impl<R: Read> Read for PhysicalCsv<R> {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(out)?;
+        for &b in &out[..n] {
+            if b != b'\r' && b != b'\n' && self.at_start {
+                self.starts.push_back(self.line);
+                self.at_start = false;
+            }
+            if b == b'"' {
+                self.quoted = !self.quoted;
+            }
+            if b == b'\r' || b == b'\n' {
+                if b == b'\r' || !self.prev_cr {
+                    self.line += 1;
+                }
+                if !self.quoted {
+                    self.at_start = true;
+                }
+            }
+            self.prev_cr = b == b'\r';
+        }
+        Ok(n)
+    }
+}
 fn parse(bytes: &[u8], kind: &str, fmt: &ImportFormat) -> Result<Parsed> {
+    parse_with_row_mode(bytes, kind, fmt, false)
+}
+fn parse_with_row_mode(
+    bytes: &[u8],
+    kind: &str,
+    fmt: &ImportFormat,
+    legacy_csv: bool,
+) -> Result<Parsed> {
     if !(1..=50).contains(&fmt.header_row) {
         return err("IMPORT_HEADER");
     }
@@ -425,11 +489,16 @@ fn parse(bytes: &[u8], kind: &str, fmt: &ImportFormat) -> Result<Parsed> {
             .delimiter(delimiter)
             .has_headers(false)
             .flexible(true)
-            .from_reader(decoded.as_bytes());
+            .from_reader(PhysicalCsv::new(decoded.as_bytes()));
         let mut rows = Vec::new();
-        for (i, r) in reader.records().enumerate() {
+        let mut i = 0usize;
+        let mut r = csv::StringRecord::new();
+        while reader
+            .read_record(&mut r)
+            .map_err(|_| "IMPORT_CSV_INVALID")?
+        {
             crate::jobs::checkpoint(1)?;
-            let r = r.map_err(|_| "IMPORT_CSV_INVALID")?;
+            let physical = reader.get_mut().next_line()?;
             if i >= MAX_ROWS + 50 {
                 return err("IMPORT_ROW_LIMIT");
             }
@@ -437,11 +506,13 @@ fn parse(bytes: &[u8], kind: &str, fmt: &ImportFormat) -> Result<Parsed> {
                 return err("IMPORT_COLUMN_LIMIT");
             }
             rows.push(Raw {
-                row: i + 1,
+                row: if legacy_csv { i + 1 } else { physical },
+                record: Some(i + 1),
                 cells: r.iter().map(str::to_string).collect(),
                 formula: HashSet::new(),
                 numeric: HashSet::new(),
             });
+            i += 1;
         }
         (rows, vec![], false, None)
     };
@@ -746,6 +817,7 @@ fn normalize(
             credit += cr as i128;
             Ok(Entry {
                 source_row: r.row,
+                source_record: r.record,
                 account,
                 date: d,
                 label,
@@ -760,7 +832,9 @@ fn normalize(
             Err(e) => {
                 *counts.entry(e.clone()).or_default() += 1;
                 if issues.len() < 100 {
-                    issues.push(serde_json::json!({"sourceRow":r.row,"code":e}))
+                    issues.push(
+                        serde_json::json!({"sourceRow":r.row,"sourceRecord":r.record,"code":e}),
+                    )
                 }
             }
         }
@@ -795,7 +869,7 @@ impl Repository {
         let (name, bytes, kind) = source(input)?;
         let p = parse(&bytes, &kind, &fmt)?;
         Ok(
-            serde_json::json!({"fileName":name,"sha256":hash(&bytes),"bytes":bytes.len(),"kind":kind,"headers":p.headers,"headerCandidates":p.candidates,"sheets":p.sheets,"records":p.rows.len(),"preview":p.rows.iter().take(12).map(|r|serde_json::json!({"sourceRow":r.row,"cells":r.cells})).collect::<Vec<_>>()}),
+            serde_json::json!({"fileName":name,"sha256":hash(&bytes),"bytes":bytes.len(),"kind":kind,"headers":p.headers,"headerCandidates":p.candidates,"sheets":p.sheets,"records":p.rows.len(),"preview":p.rows.iter().take(12).map(|r|serde_json::json!({"sourceRow":r.row,"sourceRecord":r.record,"cells":r.cells})).collect::<Vec<_>>()}),
         )
     }
     pub fn analyze_import(
@@ -990,7 +1064,7 @@ impl Repository {
         }
         db(tx.execute("INSERT INTO import_dataset(id,firm_id,mission_id,version,file_name,sha256,source,spec_json,report_json,row_count,debit_minor,credit_minor,scale,currency,reconciliation_reason,status,created_by) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'unreconciled',?)",params![id,self.firm_id,mission,version,name,sha,bytes.as_slice(),spec_json,report_json,entries.len() as i64,report["debitMinor"].as_str().unwrap(),report["creditMinor"].as_str().unwrap(),spec.scale,currency,reason,self.actor_id]))?;
         {
-            let mut insert = db(tx.prepare("INSERT INTO import_entry(firm_id,mission_id,dataset_id,source_row,account,entry_date,label,debit_minor,credit_minor,journal,sequence_ref) VALUES(?,?,?,?,?,?,?,?,?,?,?)"))?;
+            let mut insert = db(tx.prepare("INSERT INTO import_entry(firm_id,mission_id,dataset_id,source_row,account,entry_date,label,debit_minor,credit_minor,journal,sequence_ref,source_record) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)"))?;
             for e in entries {
                 crate::jobs::checkpoint(1)?;
                 db(insert.execute(params![
@@ -1008,7 +1082,8 @@ impl Repository {
                         .parse::<i64>()
                         .map_err(|_| "IMPORT_AMOUNT_OVERFLOW")?,
                     e.journal,
-                    e.sequence_ref
+                    e.sequence_ref,
+                    e.source_record.map(|v| v as i64)
                 ]))?;
             }
         }
@@ -1029,8 +1104,8 @@ impl Repository {
     }
     pub fn import_datasets(&self, mission: &str) -> Result<serde_json::Value> {
         self.import_scope(mission, false)?;
-        let mut q=db(self.conn.prepare("SELECT id,version,file_name,sha256,row_count,debit_minor,credit_minor,scale,currency,reconciliation_reason,status,created_at,source_chunked FROM import_dataset WHERE firm_id=? AND mission_id=? ORDER BY version DESC LIMIT 100"))?;
-        let rows=db(q.query_map(params![self.firm_id,mission],|r|Ok(serde_json::json!({"id":r.get::<_,String>(0)?,"version":r.get::<_,i64>(1)?,"fileName":r.get::<_,String>(2)?,"sha256":r.get::<_,String>(3)?,"records":r.get::<_,i64>(4)?,"debitMinor":r.get::<_,String>(5)?,"creditMinor":r.get::<_,String>(6)?,"scale":r.get::<_,i64>(7)?,"currency":r.get::<_,String>(8)?,"reason":r.get::<_,String>(9)?,"status":r.get::<_,String>(10)?,"createdAt":r.get::<_,String>(11)?,"sourceChunked":r.get::<_,i64>(12)?!=0}))))?;
+        let mut q=db(self.conn.prepare("SELECT id,version,file_name,sha256,row_count,debit_minor,credit_minor,scale,currency,reconciliation_reason,status,created_at,source_chunked,json_extract(report_json,'$.ruleVersion') FROM import_dataset WHERE firm_id=? AND mission_id=? ORDER BY version DESC LIMIT 100"))?;
+        let rows=db(q.query_map(params![self.firm_id,mission],|r|Ok(serde_json::json!({"id":r.get::<_,String>(0)?,"version":r.get::<_,i64>(1)?,"fileName":r.get::<_,String>(2)?,"sha256":r.get::<_,String>(3)?,"records":r.get::<_,i64>(4)?,"debitMinor":r.get::<_,String>(5)?,"creditMinor":r.get::<_,String>(6)?,"scale":r.get::<_,i64>(7)?,"currency":r.get::<_,String>(8)?,"reason":r.get::<_,String>(9)?,"status":r.get::<_,String>(10)?,"createdAt":r.get::<_,String>(11)?,"sourceChunked":r.get::<_,i64>(12)?!=0,"sourceRowKind":if r.get::<_,String>(2)?.to_lowercase().ends_with(".xlsx") {"physical"} else if r.get::<_,Option<String>>(13)?.as_deref()==Some(RULE) {"physical"} else {"legacy_record"}}))))?;
         Ok(serde_json::json!(db(
             rows.collect::<rusqlite::Result<Vec<_>>>()
         )?))
@@ -1061,7 +1136,7 @@ impl Repository {
         }
         let account = text(account, 80, false)?;
         let total:i64=db(self.conn.query_row("SELECT count(*) FROM import_entry WHERE firm_id=? AND mission_id=? AND dataset_id=? AND (?='' OR account=?)",params![self.firm_id,mission,dataset,account,account],|r|r.get(0)))?;
-        let mut q=db(self.conn.prepare("SELECT source_row,account,entry_date,label,debit_minor,credit_minor,journal,sequence_ref FROM import_entry WHERE firm_id=? AND mission_id=? AND dataset_id=? AND (?='' OR account=?) ORDER BY source_row LIMIT ? OFFSET ?"))?;
+        let mut q=db(self.conn.prepare("SELECT source_row,account,entry_date,label,debit_minor,credit_minor,journal,sequence_ref,source_record FROM import_entry WHERE firm_id=? AND mission_id=? AND dataset_id=? AND (?='' OR account=?) ORDER BY source_row LIMIT ? OFFSET ?"))?;
         let rows = db(q.query_map(
             params![
                 self.firm_id,
@@ -1075,6 +1150,7 @@ impl Repository {
             |r| {
                 Ok(Entry {
                     source_row: r.get::<_, i64>(0)? as usize,
+                    source_record: r.get::<_, Option<i64>>(8)?.map(|v| v as usize),
                     account: r.get(1)?,
                     date: r.get(2)?,
                     label: r.get(3)?,
@@ -1101,6 +1177,12 @@ impl Repository {
             return err("IMPORT_PAGE");
         }
         let account = text(account, 80, false)?;
+        let (file,rule):(String,Option<String>)=db(self.conn.query_row("SELECT file_name,json_extract(report_json,'$.ruleVersion') FROM import_dataset WHERE firm_id=? AND mission_id=? AND id=?",params![self.firm_id,mission,dataset],|r|Ok((r.get(0)?,r.get(1)?))))?;
+        let row_kind = if file.to_lowercase().ends_with(".xlsx") || rule.as_deref() == Some(RULE) {
+            "physical"
+        } else {
+            "legacy_record"
+        };
         let mut writer = csv::WriterBuilder::new()
             .delimiter(b';')
             .from_writer(Vec::new());
@@ -1115,6 +1197,8 @@ impl Repository {
                     "credit_minor",
                     "journal",
                     "reference",
+                    "source_record",
+                    "source_row_kind",
                 ])
                 .map_err(|_| "IMPORT_EXPORT")?;
         }
@@ -1131,7 +1215,7 @@ impl Repository {
             }
         }
         {
-            let mut q=db(self.conn.prepare("SELECT source_row,account,entry_date,label,debit_minor,credit_minor,journal,sequence_ref FROM import_entry WHERE firm_id=? AND mission_id=? AND dataset_id=? AND source_row>? AND (?='' OR account=?) ORDER BY source_row LIMIT 5000"))?;
+            let mut q=db(self.conn.prepare("SELECT source_row,account,entry_date,label,debit_minor,credit_minor,journal,sequence_ref,source_record FROM import_entry WHERE firm_id=? AND mission_id=? AND dataset_id=? AND source_row>? AND (?='' OR account=?) ORDER BY source_row LIMIT 5000"))?;
             let mut rs = db(q.query(params![
                 self.firm_id,
                 mission,
@@ -1151,6 +1235,10 @@ impl Repository {
                     db(r.get::<_, i64>(5))?.to_string(),
                     safe(db(r.get(6))?),
                     safe(db(r.get(7))?),
+                    db(r.get::<_, Option<i64>>(8))?
+                        .map(|n| n.to_string())
+                        .unwrap_or_default(),
+                    row_kind.into(),
                 ];
                 writer.write_record(fields).map_err(|_| "IMPORT_EXPORT")?;
                 count += 1;

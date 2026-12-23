@@ -83,11 +83,26 @@ function startDriver() {
     await button('Terminer').click();await see('Terminé');
     if(process.env.AUDITOS_TEST_M3==='1'){
       await page.locator('.business-tabs').getByRole('button',{name:'Données comptables',exact:true}).click();
+      // M3.9: navigate away during/after a real staged transfer, then import again
+      const large=Buffer.from('Compte;Date;Libelle;Debit;Credit\n'+('001;01/01/2026;NAV-A;100;\n701;01/01/2026;NAV-A;;100\n').repeat(45000));
+      assert(large.length>2*1024*1024);
+      const staged=async(name)=>{
+        await button('Nouvel import').click();
+        await page.getByLabel('Fichier Grand Livre').setInputFiles({name,mimeType:'text/csv',buffer:large});
+        await see(name);
+      };
+      await staged('stage-navigation.csv');
+      await page.locator('.business-tabs').getByRole('button',{name:'Planning',exact:true}).click();
+      await page.locator('.business-tabs').getByRole('button',{name:'Données comptables',exact:true}).click();
+      await staged('stage-reprise.csv');
+      await button('Annuler l’import').click();
+      await button('Nouvel import').waitFor();
+      console.log('PASS M3.9: navigation après transfert CSV, nouveau staging sans redémarrage et annulation');
       await button('Nouvel import').click();
       const contents=Buffer.from('Cabinet fictif\nExercice 2026\nCompte;Date;Libelle;Debit;Credit\n'+('001;01/01/2026;VENTE-A;100;\n701;01/01/2026;VENTE-A;;100\n').repeat(60));
       await page.getByLabel('Fichier Grand Livre').setInputFiles({name:'grand-livre.csv',mimeType:'text/csv',buffer:contents});
       await button('Continuer').click();
-      await page.getByLabel('Ligne d’en-tête').fill('3');
+      await page.getByLabel('Ligne physique d’en-tête').fill('3');
       await button('Lire la structure').click();
       await page.getByText(/120 lignes · SHA-256/).waitFor();
       await button('Continuer').click();
@@ -119,7 +134,7 @@ function startDriver() {
       await button('Retour aux imports').click();
       await button('Nouvel import').click();
       await page.getByLabel('Fichier Grand Livre').setInputFiles({name:'invalide.csv',mimeType:'text/csv',buffer:Buffer.from('Cabinet fictif\nExercice 2026\nCompte;Date;Libelle;Debit;Credit\n001;31/02/2026;A;100;\n701;01/01/2026;A;;100\n')});
-      await button('Continuer').click();await page.getByLabel('Ligne d’en-tête').fill('3');await button('Continuer').click();
+      await button('Continuer').click();await page.getByLabel('Ligne physique d’en-tête').fill('3');await button('Continuer').click();
       const pd=page.waitForEvent('download');await button('Exporter GL fictif').click();
       const portable=readFileSync(await (await pd).path());
       await page.getByLabel('Importer un profil JSON').setInputFiles({name:'mapping.json',mimeType:'application/json',buffer:portable});

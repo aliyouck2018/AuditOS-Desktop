@@ -1,11 +1,11 @@
 export interface ImportSource { fileName:string; contentBase64:string }
 export interface ImportFormat {headerRow:number;delimiter:string;encoding:string;sheet:string|null}
 export interface ImportSpec {format:ImportFormat; account:number;date:number;label:number|null;journal?:number|null;sequenceRef?:number|null;mode:string;debit:number|null;credit:number|null;amount:number|null;direction:number|null;decimalSeparator:string;groupSeparator:string;dateFormat:string;scale:number}
-export interface Inspection{fileName:string;sha256:string;bytes:number;kind:string;headers:string[];headerCandidates:{row:number;columns:number;score:number}[];sheets:string[];records:number;preview:{sourceRow:number;cells:string[]}[]}
-export interface Entry{sourceRow:number;account:string;date:string;label:string;debitMinor:string;creditMinor:string;journal?:string;sequenceRef?:string}
-export interface ImportReport{sha256:string;records:number;validRecords:number;invalidRecords:number;issueCounts:Record<string,number>;issues:{sourceRow:number;code:string}[];issuesTruncated:boolean;debitMinor:string;creditMinor:string;differenceMinor:string;scale:number;currency:string;status:string;preview:Entry[];transformationJournal:{rule:string;description:string;scale?:number}[]}
+export interface Inspection{fileName:string;sha256:string;bytes:number;kind:string;headers:string[];headerCandidates:{row:number;columns:number;score:number}[];sheets:string[];records:number;preview:{sourceRow:number;sourceRecord?:number|null;cells:string[]}[]}
+export interface Entry{sourceRow:number;sourceRecord?:number|null;account:string;date:string;label:string;debitMinor:string;creditMinor:string;journal?:string;sequenceRef?:string}
+export interface ImportReport{sha256:string;records:number;validRecords:number;invalidRecords:number;issueCounts:Record<string,number>;issues:{sourceRow:number;sourceRecord?:number|null;code:string}[];issuesTruncated:boolean;debitMinor:string;creditMinor:string;differenceMinor:string;scale:number;currency:string;status:string;preview:Entry[];transformationJournal:{rule:string;description:string;scale?:number}[]}
 export interface MappingProfile{id:string;name:string;kind:string;headers:string[];spec:ImportSpec}
-export interface Dataset{id:string;version:number;fileName:string;sha256:string;records:number;debitMinor:string;creditMinor:string;scale:number;currency:string;reason:string;status:string;createdAt:string;sourceChunked?:boolean}
+export interface Dataset{id:string;version:number;fileName:string;sha256:string;records:number;debitMinor:string;creditMinor:string;scale:number;currency:string;reason:string;status:string;createdAt:string;sourceChunked?:boolean;sourceRowKind?:"physical"|"legacy_record"}
 export interface ReferenceSpec {format:ImportFormat; kind:'balance'|'bank';account:number|null;date:number|null;debit:number|null;credit:number|null;amount:number|null;opening:number|null;closing:number|null;label:number|null;decimalSeparator:string;groupSeparator:string;dateFormat:string;currency:string;periodStart:string;periodEnd:string;comparableScope:string;bankAccount:string;bankSign:string;days:number}
 export interface AnalyticsSpec {cutoffDays:number;nearDays:number;account:string}
 type Scope={missionId:string;datasetId:string};
@@ -16,6 +16,7 @@ export type ImportRequest=
  {action:'commit_stage_reconciled';missionId:string;stageId:string;spec:ImportSpec;expectedHash:string;reason:string;reference:ImportSource;referenceSpec:ReferenceSpec;expectedReferenceHash:string}|
  {action:'begin_stage';missionId:string;fileName:string;size:number}|
  {action:'stage_chunk';missionId:string;stageId:string;seq:number;contentBase64:string}|
+ {action:'pending_stage';missionId:string}|
  {action:'discard_stage';missionId:string;stageId:string}|
  {action:'inspect_stage';missionId:string;stageId:string;format:ImportFormat}|
  {action:'analyze_stage';missionId:string;stageId:string;spec:ImportSpec}|
@@ -66,7 +67,7 @@ export const importErrors:Record<string,string>={
  RECON_OPEN_CLOSE:'Mapper ensemble les soldes d’ouverture et de clôture.',
  ANALYSIS_RULES:'Fenêtre de 0 à 31 jours requise.',
  IMPORT_PROFILE_INVALID:'Profil invalide ou incompatible avec les colonnes de ce fichier.',
- IMPORT_STAGE_BUSY:'Un import CSV est déjà en attente. Annulez-le ou redémarrez AuditOS pour nettoyer le staging.',
+ IMPORT_STAGE_BUSY:'Un import CSV est déjà en attente. Revenez à l’assistant concerné ou annulez le staging en attente.',
  IMPORT_STREAM_CSV_INVALID:'CSV invalide, ligne trop longue, guillemets incorrects ou lecture interrompue.',
  IMPORT_STAGE_INCOMPLETE:'Source incomplète ou en-tête introuvable.',
  ANALYSIS_GROUP_LIMIT:'Trop de groupes analytiques distincts en mémoire. Restreignez le compte à analyser ; aucun résultat partiel enregistré.',
