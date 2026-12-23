@@ -116,6 +116,26 @@ function startDriver() {
       await button('Continuer').click();await button('Continuer').click();
       await see('Import bloqué : corrigez les règles ou le fichier source.');assert(await button('Continuer').isDisabled());
       await button('Annuler l’import').click();await see('V1 · grand-livre.csv');
+      await button('Rapprochements / analyses').click();
+      const refFile=page.getByLabel('Fichier indépendant CSV / XLSX');
+      await refFile.setInputFiles({name:'balance.csv',mimeType:'text/csv',buffer:Buffer.from('Compte;Debit;Credit\n001;6000;0\n701;0;6000\n')});
+      await button('Lire la structure').click();
+      await page.getByLabel('Compte',{exact:true}).selectOption('0');await page.getByLabel('Débit',{exact:true}).selectOption('1');await page.getByLabel('Crédit',{exact:true}).selectOption('2');
+      await page.getByLabel('Périmètre comparable confirmé et justification').fill('Exercice et source indépendants fictifs');
+      await button('Calculer le rapprochement').click();await see('GL / Balance — résultat enregistré');
+      await button('Recalculer / vérifier').click();await page.getByText(/Recalcul identique/).waitFor();
+      await button('Rapprochement bancaire').click();
+      await refFile.setInputFiles({name:'bank.csv',mimeType:'text/csv',buffer:Buffer.from('Date;Montant\n01/01/2026;100\n')});
+      await button('Lire la structure').click();await page.getByLabel('Date',{exact:true}).selectOption('0');await page.getByLabel('Montant signé').selectOption('1');
+      await page.getByLabel('Compte bancaire GL').fill('001');await page.getByLabel('Périmètre comparable confirmé et justification').fill('Test compte fictif');
+      await button('Calculer le rapprochement').click();await see('Rapprochement bancaire — résultat enregistré');
+      await button('Sélectionner').first().click();await page.getByLabel('Justification',{exact:true}).first().fill('Appariement fictif confirmé');
+      await button('Confirmer l’appariement').click();await see('Groupes confirmés · 1');
+      await button('Analyses comptables').click();await button('Exécuter les analyses').click();await see('Analyses comptables — résultat enregistré');
+      await page.getByLabel('Objet / ligne').fill('Doublons');await page.getByLabel('Justification',{exact:true}).fill('À vérifier');await button('Enregistrer la décision').click();await see('Historique des décisions · 1');
+      await button('Recalculer / vérifier').click();await page.getByText(/Recalcul identique/).waitFor();
+      console.log('PASS M3.5–6: balance, rapprochement bancaire, analyses, décision et replay');
+      await button('Retour aux imports').click();
       console.log('PASS M3: sept étapes, profil, écritures exactes, original, pagination/filtre, rejet anomalies');
     }
     await page.getByLabel('Thème').selectOption('dark');
@@ -134,7 +154,7 @@ function startDriver() {
     await nav('Clients');await see('SOCAM Industries SA');await see('Version 3');await page.locator('.doc-line').nth(1).waitFor();
     assert.deepEqual(errors,[]);
     console.log('PASS: onboarding, client, notes/réutilisation, pièces originales/versionnées, équipe, packs, acceptation, planning, thème, menu, journal, persistance après redémarrage; 0 erreur JS');
-  } finally {
+  } catch(e){if(browser){const p=browser.contexts()[0]?.pages()[0];if(p)console.error((await p.locator('body').innerText()).slice(-6000))}throw e;} finally {
     if(browser)await browser.close();
     await driver.close();
     rmSync(dir,{recursive:true,force:true});

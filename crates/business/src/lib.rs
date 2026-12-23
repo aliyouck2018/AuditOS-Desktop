@@ -8,7 +8,7 @@ use zeroize::Zeroizing;
 mod documents;
 mod imports;
 pub use documents::{Document, DocumentContent, DocumentInput, PermanentVersion};
-pub use imports::{ImportFormat, ImportSource, ImportSpec};
+pub use imports::{AnalyticsSpec, ImportFormat, ImportSource, ImportSpec, ReferenceSpec};
 mod service;
 pub use service::{LocalService, Request};
 
@@ -303,9 +303,10 @@ impl Repository {
             Self::event(&tx, &firm, &actor, None, "firm_initialized", &firm)?;
             db(tx.execute_batch(include_str!("../migrations/002_documents.sql")))?;
             db(tx.execute_batch(include_str!("../migrations/003_imports.sql")))?;
-            db(tx.execute_batch("PRAGMA user_version=3;"))?;
+            db(tx.execute_batch(include_str!("../migrations/004_analysis.sql")))?;
+            db(tx.execute_batch("PRAGMA user_version=4;"))?;
             db(tx.commit())?;
-        } else if version != 1 && version != 2 && version != 3 {
+        } else if version != 1 && version != 2 && version != 3 && version != 4 {
             return Err("BUSINESS_SCHEMA_UNSUPPORTED".into());
         }
         let count: i64 = db(conn.query_row("SELECT count(*) FROM firm", [], |r| r.get(0)))?;
@@ -316,13 +317,16 @@ impl Repository {
         if expected.is_some_and(|id| id != firm_id) {
             return Err("BUSINESS_BINDING_MISMATCH".into());
         }
-        if version == 1 || version == 2 {
+        if version == 1 || version == 2 || version == 3 {
             let tx = db(conn.transaction())?;
             if version == 1 {
                 db(tx.execute_batch(include_str!("../migrations/002_documents.sql")))?;
             }
-            db(tx.execute_batch(include_str!("../migrations/003_imports.sql")))?;
-            db(tx.execute_batch("PRAGMA user_version=3;"))?;
+            if version < 3 {
+                db(tx.execute_batch(include_str!("../migrations/003_imports.sql")))?;
+            }
+            db(tx.execute_batch(include_str!("../migrations/004_analysis.sql")))?;
+            db(tx.execute_batch("PRAGMA user_version=4;"))?;
             db(tx.commit())?;
         }
         Ok(Self {

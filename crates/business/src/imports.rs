@@ -7,6 +7,8 @@ use std::{
     io::{Cursor, Read},
 };
 use zip::ZipArchive;
+mod analysis;
+pub use analysis::{AnalyticsSpec, ReferenceSpec};
 const MAX_BYTES: usize = 16 * 1024 * 1024;
 const MAX_XML: usize = 64 * 1024 * 1024;
 const MAX_ROWS: usize = 250_000;
@@ -33,6 +35,10 @@ pub struct ImportSpec {
     pub account: usize,
     pub date: usize,
     pub label: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub journal: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sequence_ref: Option<usize>,
     pub mode: String,
     pub debit: Option<usize>,
     pub credit: Option<usize>,
@@ -57,6 +63,8 @@ struct Entry {
     account: String,
     date: String,
     label: String,
+    journal: String,
+    sequence_ref: String,
     debit_minor: String,
     credit_minor: String,
 }
@@ -542,6 +550,12 @@ fn mapping(spec: &ImportSpec, width: usize) -> Result<Vec<usize>> {
         return err("IMPORT_RULES");
     }
     let mut cols = vec![spec.account, spec.date];
+    if let Some(c) = spec.journal {
+        cols.push(c)
+    }
+    if let Some(c) = spec.sequence_ref {
+        cols.push(c)
+    }
     if let Some(l) = spec.label {
         cols.push(l)
     }
@@ -659,6 +673,16 @@ fn normalize(
                 .map(|i| text(get(i), 1000, false))
                 .transpose()?
                 .unwrap_or_default();
+            let journal = s
+                .journal
+                .map(|i| text(get(i), 80, false))
+                .transpose()?
+                .unwrap_or_default();
+            let sequence_ref = s
+                .sequence_ref
+                .map(|i| text(get(i), 80, false))
+                .transpose()?
+                .unwrap_or_default();
             debit += dr as i128;
             credit += cr as i128;
             Ok(Entry {
@@ -666,6 +690,8 @@ fn normalize(
                 account,
                 date: d,
                 label,
+                journal,
+                sequence_ref,
                 debit_minor: dr.to_string(),
                 credit_minor: cr.to_string(),
             })
@@ -831,7 +857,7 @@ impl Repository {
         }
         db(tx.execute("INSERT INTO import_dataset(id,firm_id,mission_id,version,file_name,sha256,source,spec_json,report_json,row_count,debit_minor,credit_minor,scale,currency,reconciliation_reason,status,created_by) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'unreconciled',?)",params![id,self.firm_id,mission,version,name,sha,bytes.as_slice(),spec_json,report_json,entries.len() as i64,report["debitMinor"].as_str().unwrap(),report["creditMinor"].as_str().unwrap(),spec.scale,currency,reason,self.actor_id]))?;
         {
-            let mut insert = db(tx.prepare("INSERT INTO import_entry VALUES(?,?,?,?,?,?,?,?,?)"))?;
+            let mut insert = db(tx.prepare("INSERT INTO import_entry(firm_id,mission_id,dataset_id,source_row,account,entry_date,label,debit_minor,credit_minor,journal,sequence_ref) VALUES(?,?,?,?,?,?,?,?,?,?,?)"))?;
             for e in entries {
                 db(insert.execute(params![
                     self.firm_id,
@@ -846,7 +872,9 @@ impl Repository {
                         .map_err(|_| "IMPORT_AMOUNT_OVERFLOW")?,
                     e.credit_minor
                         .parse::<i64>()
-                        .map_err(|_| "IMPORT_AMOUNT_OVERFLOW")?
+                        .map_err(|_| "IMPORT_AMOUNT_OVERFLOW")?,
+                    e.journal,
+                    e.sequence_ref
                 ]))?;
             }
         }
@@ -895,7 +923,7 @@ impl Repository {
         }
         let account = text(account, 80, false)?;
         let total:i64=db(self.conn.query_row("SELECT count(*) FROM import_entry WHERE firm_id=? AND mission_id=? AND dataset_id=? AND (?='' OR account=?)",params![self.firm_id,mission,dataset,account,account],|r|r.get(0)))?;
-        let mut q=db(self.conn.prepare("SELECT source_row,account,entry_date,label,debit_minor,credit_minor FROM import_entry WHERE firm_id=? AND mission_id=? AND dataset_id=? AND (?='' OR account=?) ORDER BY source_row LIMIT ? OFFSET ?"))?;
+        let mut q=db(self.conn.prepare("SELECT source_row,account,entry_date,label,debit_minor,credit_minor,journal,sequence_ref FROM import_entry WHERE firm_id=? AND mission_id=? AND dataset_id=? AND (?='' OR account=?) ORDER BY source_row LIMIT ? OFFSET ?"))?;
         let rows = db(q.query_map(
             params![
                 self.firm_id,
@@ -914,6 +942,8 @@ impl Repository {
                     label: r.get(3)?,
                     debit_minor: r.get::<_, i64>(4)?.to_string(),
                     credit_minor: r.get::<_, i64>(5)?.to_string(),
+                    journal: r.get(6)?,
+                    sequence_ref: r.get(7)?,
                 })
             },
         ))?;

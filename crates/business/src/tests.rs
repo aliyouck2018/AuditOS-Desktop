@@ -312,7 +312,7 @@ fn migration_from_real_v1_preserves_rows() {
     let (d, r) = setup();
     let file = d.path().join("business.db");
     // Remove only v2 objects within a temporary fixture to recreate a v1 schema.
-    r.conn.execute_batch("DROP TABLE import_entry; DROP TABLE import_dataset; DROP TABLE import_profile; DROP TRIGGER permanent_document_no_update; DROP TRIGGER permanent_document_no_delete; DROP TABLE permanent_document; DROP TRIGGER permanent_note_no_update; DROP TRIGGER permanent_note_no_delete; PRAGMA user_version=1;").unwrap();
+    r.conn.execute_batch("DROP TABLE analysis_note; DROP TABLE bank_allocation; DROP TABLE bank_match; DROP TABLE data_run; DROP TABLE import_entry; DROP TABLE import_dataset; DROP TABLE import_profile; DROP TRIGGER permanent_document_no_update; DROP TRIGGER permanent_document_no_delete; DROP TABLE permanent_document; DROP TRIGGER permanent_note_no_update; DROP TRIGGER permanent_note_no_delete; PRAGMA user_version=1;").unwrap();
     drop(r);
     // Write encrypted legacy rows directly, as the prior version did.
     let conn = Connection::open(&file).unwrap();
@@ -337,7 +337,7 @@ fn migration_from_real_v1_preserves_rows() {
         r.conn
             .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
             .unwrap(),
-        3
+        4
     );
     assert_eq!(r.add_permanent_version("legacy", "Notes V2").unwrap(), 2);
 }
@@ -547,6 +547,8 @@ fn import_spec() -> ImportSpec {
         account: 0,
         date: 1,
         label: Some(2),
+        journal: None,
+        sequence_ref: None,
         mode: "dc".into(),
         debit: Some(3),
         credit: Some(4),
@@ -739,7 +741,7 @@ fn import_xlsx_sheet_and_raw_exact_values() {
 fn migration_v2_to_v3_preserves_client_and_documents() {
     let (d, mut r) = setup();
     let c = r.add_client(client()).unwrap();
-    r.conn.execute_batch("DROP TABLE import_entry; DROP TABLE import_dataset; DROP TABLE import_profile; PRAGMA user_version=2;").unwrap();
+    r.conn.execute_batch("DROP TABLE analysis_note; DROP TABLE bank_allocation; DROP TABLE bank_match; DROP TABLE data_run; DROP TABLE import_entry; DROP TABLE import_dataset; DROP TABLE import_profile; PRAGMA user_version=2;").unwrap();
     drop(r);
     let r = Repository::open(
         &d.path().join("business.db"),
@@ -752,7 +754,7 @@ fn migration_v2_to_v3_preserves_client_and_documents() {
         r.conn
             .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
             .unwrap(),
-        3
+        4
     );
     assert_eq!(
         r.conn
@@ -760,5 +762,242 @@ fn migration_v2_to_v3_preserves_client_and_documents() {
                 .get::<_, i64>(0))
             .unwrap(),
         0
+    );
+}
+fn analysis_fixture(r: &mut Repository) -> (String, String) {
+    let m = active_import_mission(r);
+    let mut s = import_spec();
+    s.format.header_row = 1;
+    s.journal = Some(5);
+    s.sequence_ref = Some(6);
+    let data=b"Compte;Date;Libelle;Debit;Credit;Journal;Piece\n521;01/01/2026;A;100;;BQ;1\n521;02/01/2026;B;60;;BQ;3\n521;02/01/2026;B;60;;BQ;3\n701;02/01/2026;V;;220;VE;1\n";
+    let src = || import_source("gl.csv", data);
+    let report = r.analyze_import(&m, src(), s.clone()).unwrap();
+    let ds = r
+        .commit_import(
+            &m,
+            src(),
+            s,
+            report["sha256"].as_str().unwrap(),
+            "Balance à comparer",
+        )
+        .unwrap();
+    (m, ds)
+}
+fn ref_spec(kind: &str) -> ReferenceSpec {
+    ReferenceSpec {
+        format: ImportFormat {
+            header_row: 1,
+            ..import_format()
+        },
+        kind: kind.into(),
+        account: Some(0),
+        date: Some(0),
+        debit: Some(1),
+        credit: Some(2),
+        amount: Some(1),
+        opening: None,
+        closing: None,
+        label: None,
+        decimal_separator: ",".into(),
+        group_separator: "".into(),
+        date_format: "dmy".into(),
+        currency: "XAF".into(),
+        period_start: "2026-01-01".into(),
+        period_end: "2026-12-31".into(),
+        comparable_scope: "Même exercice et périmètre".into(),
+        bank_account: "521".into(),
+        bank_sign: "positive_inflow".into(),
+        days: 3,
+    }
+}
+#[test]
+fn balance_reference_and_replay() {
+    let (d, mut r) = setup();
+    let (m, ds) = analysis_fixture(&mut r);
+    let bytes = b"Compte;Debit;Credit;Ouverture;Cloture\n521;220;0;10;230\n701;0;220;0;-220\n";
+    let mut s = ref_spec("balance");
+    s.opening = Some(3);
+    s.closing = Some(4);
+    let out = r
+        .reconcile(&m, &ds, import_source("balance.csv", bytes), s.clone())
+        .unwrap();
+    assert_eq!(out["result"]["differences"], 0);
+    let run = out["id"].as_str().unwrap();
+    assert_eq!(r.replay_run(&m, &ds, run).unwrap()["matches"], true);
+    assert_eq!(
+        r.data_run_original(&m, &ds, run).unwrap()["contentBase64"],
+        import_source("balance.csv", bytes).content_base64
+    );
+    assert!(r
+        .conn
+        .execute("UPDATE data_run SET result_json='{}'", [])
+        .is_err());
+    let out = r
+        .reconcile(
+            &m,
+            &ds,
+            import_source(
+                "balance2.csv",
+                b"Compte;Debit;Credit;Ouverture;Cloture\n521;221;0;10;230\n",
+            ),
+            s.clone(),
+        )
+        .unwrap();
+    assert_eq!(out["result"]["differences"], 2);
+    s.currency = "EUR".into();
+    assert!(r
+        .reconcile(&m, &ds, import_source("balance.csv", bytes), s)
+        .is_err());
+    drop(r);
+    let r = Repository::open(
+        &d.path().join("business.db"),
+        &derive_key(&[7; 32]),
+        &profile(),
+    )
+    .unwrap();
+    assert_eq!(r.replay_run(&m, &ds, run).unwrap()["matches"], true);
+}
+#[test]
+fn bank_multiple_groups_and_atomic_reuse() {
+    let (_d, mut r) = setup();
+    let (m, ds) = analysis_fixture(&mut r);
+    let out = r
+        .reconcile(
+            &m,
+            &ds,
+            import_source(
+                "bank.csv",
+                b"Date;Montant\n01/01/2026;40\n01/01/2026;60\n02/01/2026;120\n",
+            ),
+            ref_spec("bank"),
+        )
+        .unwrap();
+    let run = out["id"].as_str().unwrap();
+    assert_eq!(out["result"]["candidateCount"], 2);
+    assert!(r
+        .confirm_bank(&m, &ds, run, vec![2], vec![2], "wrong total")
+        .is_err());
+    r.confirm_bank(&m, &ds, run, vec![2], vec![2, 3], "split")
+        .unwrap();
+    r.confirm_bank(&m, &ds, run, vec![3, 4], vec![4], "group")
+        .unwrap();
+    assert!(r
+        .confirm_bank(&m, &ds, run, vec![2], vec![2, 3], "duplicate allocation")
+        .is_err());
+    assert_eq!(
+        r.data_run_detail(&m, &ds, run).unwrap()["matches"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(r.replay_run(&m, &ds, run).unwrap()["matches"], true);
+}
+#[test]
+fn analytics_exact_and_annotation() {
+    let (_d, mut r) = setup();
+    let (m, ds) = analysis_fixture(&mut r);
+    let out = r
+        .analytics(
+            &m,
+            &ds,
+            AnalyticsSpec {
+                cutoff_days: 3,
+                near_days: 3,
+                account: "".into(),
+            },
+        )
+        .unwrap();
+    let x = &out["result"];
+    assert_eq!(x["records"], 4);
+    assert_eq!(x["duplicateGroupCount"], 1);
+    assert_eq!(x["sequenceGapCount"], 1);
+    assert_eq!(x["cutoffCount"], 4);
+    assert_eq!(x["benfordEligible"], 4);
+    let run = out["id"].as_str().unwrap();
+    r.annotate_run(&m, &ds, run, "Lignes 3 et 4", "investigate", "Test")
+        .unwrap();
+    assert_eq!(
+        r.data_run_detail(&m, &ds, run).unwrap()["notes"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(r.replay_run(&m, &ds, run).unwrap()["matches"], true);
+    assert!(r.data_run_detail("other", &ds, run).is_err());
+}
+#[test]
+fn migration_v3_to_v4_preserves_entries() {
+    let (d, mut r) = setup();
+    let (m, ds) = analysis_fixture(&mut r);
+    r.conn.execute_batch("DROP TABLE analysis_note; DROP TABLE bank_allocation; DROP TABLE bank_match; DROP TABLE data_run; ALTER TABLE import_entry DROP COLUMN journal; ALTER TABLE import_entry DROP COLUMN sequence_ref; PRAGMA user_version=3;").unwrap();
+    drop(r);
+    let mut r = Repository::open(
+        &d.path().join("business.db"),
+        &derive_key(&[7; 32]),
+        &profile(),
+    )
+    .unwrap();
+    assert_eq!(r.import_page(&m, &ds, "", 0, 50).unwrap()["total"], 4);
+    let out = r
+        .analytics(
+            &m,
+            &ds,
+            AnalyticsSpec {
+                cutoff_days: 3,
+                near_days: 3,
+                account: "".into(),
+            },
+        )
+        .unwrap();
+    assert_eq!(out["result"]["sequenceMissingMetadata"], 4);
+}
+#[test]
+#[ignore]
+fn native_import_benchmark_100k() {
+    use std::time::Instant;
+    let (_d, mut r) = setup();
+    let m = active_import_mission(&mut r);
+    let mut s = import_spec();
+    s.format.header_row = 1;
+    let mut csv = String::from("Compte;Date;Libelle;Debit;Credit\n");
+    for _ in 0..50_000 {
+        csv.push_str("521;01/01/2026;A;100;\n701;01/01/2026;B;;100\n")
+    }
+    let src = || import_source("benchmark.csv", csv.as_bytes());
+    let time = Instant::now();
+    let report = r.analyze_import(&m, src(), s.clone()).unwrap();
+    let parse = time.elapsed();
+    let time = Instant::now();
+    let ds = r
+        .commit_import(
+            &m,
+            src(),
+            s,
+            report["sha256"].as_str().unwrap(),
+            "Synthetic benchmark",
+        )
+        .unwrap();
+    let commit = time.elapsed();
+    let time = Instant::now();
+    let out = r
+        .analytics(
+            &m,
+            &ds,
+            AnalyticsSpec {
+                cutoff_days: 3,
+                near_days: 3,
+                account: "".into(),
+            },
+        )
+        .unwrap();
+    let analytics = time.elapsed();
+    assert_eq!(out["result"]["records"], 100_000);
+    assert_eq!(out["result"]["debitMinor"], "5000000");
+    println!(
+        "100000 rows: analyze {:?}, commit {:?}, analytics {:?}",
+        parse, commit, analytics
     );
 }

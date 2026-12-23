@@ -1,12 +1,22 @@
 export interface ImportSource { fileName:string; contentBase64:string }
 export interface ImportFormat {headerRow:number;delimiter:string;encoding:string;sheet:string|null}
-export interface ImportSpec {format:ImportFormat; account:number;date:number;label:number|null;mode:string;debit:number|null;credit:number|null;amount:number|null;direction:number|null;decimalSeparator:string;groupSeparator:string;dateFormat:string;scale:number}
+export interface ImportSpec {format:ImportFormat; account:number;date:number;label:number|null;journal?:number|null;sequenceRef?:number|null;mode:string;debit:number|null;credit:number|null;amount:number|null;direction:number|null;decimalSeparator:string;groupSeparator:string;dateFormat:string;scale:number}
 export interface Inspection{fileName:string;sha256:string;bytes:number;kind:string;headers:string[];headerCandidates:{row:number;columns:number;score:number}[];sheets:string[];records:number;preview:{sourceRow:number;cells:string[]}[]}
-export interface Entry{sourceRow:number;account:string;date:string;label:string;debitMinor:string;creditMinor:string}
+export interface Entry{sourceRow:number;account:string;date:string;label:string;debitMinor:string;creditMinor:string;journal?:string;sequenceRef?:string}
 export interface ImportReport{sha256:string;records:number;validRecords:number;invalidRecords:number;issueCounts:Record<string,number>;issues:{sourceRow:number;code:string}[];issuesTruncated:boolean;debitMinor:string;creditMinor:string;differenceMinor:string;scale:number;currency:string;status:string;preview:Entry[];transformationJournal:{rule:string;description:string;scale?:number}[]}
 export interface MappingProfile{id:string;name:string;kind:string;headers:string[];spec:ImportSpec}
 export interface Dataset{id:string;version:number;fileName:string;sha256:string;records:number;debitMinor:string;creditMinor:string;scale:number;currency:string;reason:string;status:string;createdAt:string}
+export interface ReferenceSpec {format:ImportFormat; kind:'balance'|'bank';account:number|null;date:number|null;debit:number|null;credit:number|null;amount:number|null;opening:number|null;closing:number|null;label:number|null;decimalSeparator:string;groupSeparator:string;dateFormat:string;currency:string;periodStart:string;periodEnd:string;comparableScope:string;bankAccount:string;bankSign:string;days:number}
+export interface AnalyticsSpec {cutoffDays:number;nearDays:number;account:string}
+type Scope={missionId:string;datasetId:string};
+type RunScope=Scope&{runId:string};
 export type ImportRequest=
+ ({action:'reconcile';input:ImportSource;spec:ReferenceSpec}&Scope)|
+ ({action:'run_analytics';spec:AnalyticsSpec}&Scope)|
+ ({action:'data_runs'}&Scope)|
+ ({action:'data_run_detail'|'replay_run'|'data_run_original'}&RunScope)|
+ ({action:'confirm_bank';glRows:number[];bankRows:number[];rationale:string}&RunScope)|
+ ({action:'annotate_run';subject:string;decision:string;rationale:string}&RunScope)|
  {action:'inspect_import';missionId:string;input:ImportSource;format:ImportFormat}|
  {action:'analyze_import';missionId:string;input:ImportSource;spec:ImportSpec}|
  {action:'save_import_profile';missionId:string;name:string;input:ImportSource;spec:ImportSpec}|
@@ -27,6 +37,15 @@ export function amount(value:string,scale:number){
  return (neg?'-':'')+whole.replace(/\B(?=(\d{3})+(?!\d))/g,'\u202f')+frac;
 }
 export const importErrors:Record<string,string>={
+ RECON_SCOPE:'Devise, exercice et justification de périmètre requis.',
+ RECON_GROUP:'Sélection invalide : 1:1, 1:N ou N:1, lignes distinctes.',
+ RECON_SUM:'Les montants nets ou leurs sens ne concordent pas.',
+ RECON_WINDOW:'Dates hors fenêtre choisie.',
+ RECON_ALREADY_ALLOCATED:'Une ligne est déjà affectée dans ce traitement.',
+ RECON_BANK_LIMIT:'Compte ou relevé vide, ou plus de 5 000 lignes par côté.',
+ RECON_DUPLICATE_ACCOUNT:'Compte répété dans la balance indépendante.',
+ RECON_OPEN_CLOSE:'Mapper ensemble les soldes d’ouverture et de clôture.',
+ ANALYSIS_RULES:'Fenêtre de 0 à 31 jours requise.',
  IMPORT_SIZE:'Fichier vide ou supérieur à 16 Mio (limite de cette version).',
  IMPORT_HEADER:'La ligne d’en-tête n’est pas présente ou est invalide.',
  IMPORT_MAPPING:'Vérifiez les champs requis et évitez les colonnes réutilisées.',

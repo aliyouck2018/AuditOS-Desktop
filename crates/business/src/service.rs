@@ -104,6 +104,52 @@ pub enum Request {
         mission_id: String,
         dataset_id: String,
     },
+    Reconcile {
+        mission_id: String,
+        dataset_id: String,
+        input: ImportSource,
+        spec: ReferenceSpec,
+    },
+    DataRuns {
+        mission_id: String,
+        dataset_id: String,
+    },
+    DataRunDetail {
+        mission_id: String,
+        dataset_id: String,
+        run_id: String,
+    },
+    ConfirmBank {
+        mission_id: String,
+        dataset_id: String,
+        run_id: String,
+        gl_rows: Vec<i64>,
+        bank_rows: Vec<i64>,
+        rationale: String,
+    },
+    RunAnalytics {
+        mission_id: String,
+        dataset_id: String,
+        spec: AnalyticsSpec,
+    },
+    ReplayRun {
+        mission_id: String,
+        dataset_id: String,
+        run_id: String,
+    },
+    AnnotateRun {
+        mission_id: String,
+        dataset_id: String,
+        run_id: String,
+        subject: String,
+        decision: String,
+        rationale: String,
+    },
+    DataRunOriginal {
+        mission_id: String,
+        dataset_id: String,
+        run_id: String,
+    },
     Events {},
 }
 pub struct LocalService {
@@ -323,6 +369,66 @@ impl LocalService {
                 mission_id,
                 dataset_id,
             } => r.import_original(&mission_id, &dataset_id),
+            Request::Reconcile {
+                mission_id,
+                dataset_id,
+                input,
+                spec,
+            } => r.reconcile(&mission_id, &dataset_id, input, spec),
+            Request::DataRuns {
+                mission_id,
+                dataset_id,
+            } => r.data_runs(&mission_id, &dataset_id),
+            Request::DataRunDetail {
+                mission_id,
+                dataset_id,
+                run_id,
+            } => r.data_run_detail(&mission_id, &dataset_id, &run_id),
+            Request::ConfirmBank {
+                mission_id,
+                dataset_id,
+                run_id,
+                gl_rows,
+                bank_rows,
+                rationale,
+            } => val(r.confirm_bank(
+                &mission_id,
+                &dataset_id,
+                &run_id,
+                gl_rows,
+                bank_rows,
+                &rationale,
+            )?),
+            Request::RunAnalytics {
+                mission_id,
+                dataset_id,
+                spec,
+            } => r.analytics(&mission_id, &dataset_id, spec),
+            Request::ReplayRun {
+                mission_id,
+                dataset_id,
+                run_id,
+            } => r.replay_run(&mission_id, &dataset_id, &run_id),
+            Request::AnnotateRun {
+                mission_id,
+                dataset_id,
+                run_id,
+                subject,
+                decision,
+                rationale,
+            } => val(r.annotate_run(
+                &mission_id,
+                &dataset_id,
+                &run_id,
+                &subject,
+                &decision,
+                &rationale,
+            )?),
+            Request::DataRunOriginal {
+                mission_id,
+                dataset_id,
+                run_id,
+            } => r.data_run_original(&mission_id, &dataset_id, &run_id),
             Request::Events {} => val(r.events()?),
         }
     }
