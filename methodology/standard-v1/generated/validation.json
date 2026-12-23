@@ -1,0 +1,22 @@
+{
+  "status": "PASS",
+  "scope": "structure, keys, relations, coverage, counts and status; not a professional review",
+  "counts": {
+    "cycles": 17,
+    "assertions": 12,
+    "risks": 255,
+    "controls": 306,
+    "questions": 561,
+    "procedures": 510,
+    "tests": 48,
+    "workpapers": 68
+  },
+  "m3_capabilities": 12,
+  "design_only_tests": 36,
+  "risk_coverage": {
+    "control": 255,
+    "procedure_min_2": 255,
+    "workpaper": 255
+  },
+  "cross_cycle_procedure_relations": 7
+}

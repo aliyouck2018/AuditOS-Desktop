@@ -1,0 +1,17 @@
+GOU|Gouvernance et environnement de contrôle|Direction, supervision, intégrité, compétences|315;240;250;260;265
+SI|Systèmes d'information et données|Contrôles généraux SI, interfaces et fichiers|315;330;500
+CLT|Clôture, écritures et Grand Livre|Intégrité des écritures, clôture et rapprochements|240;315;330;450;510;520
+VEN|Ventes et clients|Produits, créances et encaissements|240;330;500;505;520
+ACH|Achats et fournisseurs|Charges, dettes, commandes et règlements|330;500;505;530
+STK|Stocks et production|Existence, valorisation, mouvements et inventaire|501;500;540
+IMO|Immobilisations corporelles|Acquisitions, amortissements, le contrôle des titres et cessions|500;540
+INC|Incorporels et placements financiers|Droits, capitalisation et valorisation|500;505;540
+TRE|Trésorerie et banques|Caisse, comptes et rapprochements|330;500;505
+PAY|Personnel et paie|Effectifs, rémunérations et charges sociales|330;500;540
+FIS|Fiscalité|Impôts, taxes, obligations et litiges selon pays|250;500;540
+FIN|Financement et locations|Dettes financières, engagements et contrats|500;505;540;570
+CAP|Capitaux propres et subventions|Apports, affectations et aides|500;550
+PRO|Provisions et estimations|Obligations, incertitudes et méthodes|501;540;500
+PAR|Parties liées|Relations, opérations et informations|550;240;500
+CON|Continuité et événements postérieurs|Perspectives et faits après clôture|560;570
+PRE|Présentation des états financiers|États, annexes, comparatifs et anomalies|450;500;520;700

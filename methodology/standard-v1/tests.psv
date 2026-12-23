@@ -1,0 +1,48 @@
+CLT|3|Doublons d'écritures à l'identique|M3|analytics.duplicateGroups|GL: compte,date,libellé,débit,crédit,journal,séquence|Regrouper les lignes aux attributs identiques et restituer les groupes|Peut inclure des écritures légitimes; résultats détaillés plafonnés
+CLT|4|Proximité de pièces|M3|analytics.nearPairs|GL: compte,date,libellé,montants,journal,séquence; fenêtre|Paires adjacentes proches selon règle M3|Non exhaustif; dates distinctes; pas une détection de fraude
+CLT|5|Ruptures de référence numérique|M3|analytics.sequenceGaps|GL: journal,date,séquence numérique|Repérer les ruptures par journal et année|Références non numériques exclues; filtre compte peut créer des ruptures artificielles
+CLT|6|Écritures des bords d'exercice|M3|analytics.cutoffRows|GL: date; période; fenêtre en jours|Lister les lignes dans la fenêtre de début ou fin d'exercice|Ne vérifie ni date de livraison ni écritures hors population
+CLT|15|Distribution des premiers chiffres|M3|analytics.benford|GL: montants|Comparer fréquences observées et théoriques sur données éligibles|Descriptif uniquement; population homogène et taille suffisante à apprécier
+CLT|8|Rapprochement mouvements GL-balance|M3|reconcile.balance|GL et balance séparée: compte,débit,crédit,devise,périmètre|Comparer les mouvements par compte|Source différente et périmètre concordant; concordance n'établit pas l'exhaustivité externe
+CLT|7;8|Contrôle des ouvertures et clôtures de balance|M3|reconcile.balance|Balance: ouverture,clôture,débit,crédit; GL comparable|Vérifier cohérence des soldes disponibles et mouvements|Valeur absente non assimilée à zéro; pas de comparaison N-1 indépendante
+CLT|8|Équilibre du fichier d'écritures|M3|analyze_import.differenceMinor|GL: débit,crédit normalisés|Comparer sommes exactes en unité monétaire mineure|Équilibre global ne valide pas la réalité des lignes
+CLT|11|Dates invalides et hors période|M3|analyze_import.issueCounts|GL: date; exercice|Signaler les rejets de date/période selon règle import|Contrôle de qualité et non preuve de séparation des exercices
+SI|10|Rejets de normalisation GL|M3|analyze_import.issueCounts|GL: mapping, compte, date, montants, format|Restituer le registre des lignes invalides|Ne contrôle pas la vérité des données sources
+CLT|8|Prévention de comparaison circulaire|M3|reconcile.RECON_CIRCULAR_SOURCE|SHA-256 et chemin de feuille XLSX|Bloquer la comparaison de même fichier et même feuille|Deux exports distincts peuvent provenir de la même source logique
+TRE|3;4;15|Candidats de rapprochement bancaire|M3|reconcile.bank|GL bancaire filtré, relevé, date,montant,devise, signe, fenêtre|Proposer des correspondances selon règle M3; confirmer manuellement|Limite 5 000 lignes sur chemin actuel; pas de conclusion automatique
+CLT|14|Variation N/N-1 des comptes|PREVU|M4.F11|Balances N/N-1 comparables avec table de correspondance|Calculer variations absolues, pourcentages et seuils définis|Traiter zéros et changements de mapping; aucune justification automatique
+VEN|2|Livraisons sans facture|PREVU|-|Bons de livraison et factures: références,dates,quantités|Anti-jointure des livraisons facturables non facturées|Exclure annulations et livraisons non facturables documentées
+VEN|1|Factures sans preuve de livraison|PREVU|-|Factures et bons de livraison ou jalons|Identifier factures sans correspondance de service fait|Prestations et acomptes à qualifier
+VEN|5|Avoirs postérieurs significatifs|PREVU|-|Avoirs N+1 et factures N|Rapprocher originaux, dater cause et montant|Nécessite données post-clôture et appréciation manuelle
+VEN|7|Ancienneté des créances ouvertes|PREVU|-|Factures ouvertes: date échéance, solde, tiers|Ventiler par tranches paramétrables|Ancienneté non équivalente à dépréciation
+VEN|10|Acomptes sans rapprochement de commande|PREVU|-|Acomptes, commandes et factures|Lister soldes d'acomptes non affectés|Références partielles et paiements groupés à valider
+ACH|1|Réceptions sans dette enregistrée|PREVU|-|Réceptions, factures, provisions; date clôture|Lister réceptions avant clôture sans dette ni provision liée|Services sans réception physique nécessitent autre test
+ACH|3|Paiements fournisseurs dupliqués|PREVU|-|Paiements: tiers, facture, date, montant|Comparer règlements par facture et montant, signaler dépassements|Paiements partiels et remboursements légitimes
+ACH|4|Changement récent de RIB fournisseur|PREVU|-|Historique coordonnées, dates paiement, opérateur|Lister paiements proches d'un changement de coordonnées|Nécessite historique fiable; ne prouve pas fraude
+ACH|6|Prix facturé différent du bon de commande|PREVU|-|Commande, réception, facture; article, prix, quantité|Comparer prix et quantités après normalisation|Tolérance et avenants contractuels à documenter
+STK|1;2|Écart inventaire physique-permanent|PREVU|-|Comptages et stock théorique par site, article, unité|Rapprocher quantités à une date commune|Tenir compte mouvements et stocks de tiers
+STK|9|Articles sans mouvement|PREVU|-|Mouvements, date dernière sortie, stock final|Repérer articles au-delà du seuil d'ancienneté|Pas de provision automatique
+STK|14|Stocks négatifs|PREVU|-|Mouvements datés, stock initial, site, article|Reconstituer quantités et repérer passages négatifs|Ordonnancement intrajournalier et unités importants
+STK|11|Conversions d'unités incohérentes|PREVU|-|Quantités et dictionnaire des unités|Repérer conversions absentes ou divergentes|Référentiel article doit être vérifié
+IMO|7|Recalcul d'amortissement linéaire|PREVU|-|Registre actifs: coût, base, dates, durée, méthode|Calcul paramétré sur actifs éligibles et comparaison comptable|Autres méthodes et règles locales à traiter séparément
+IMO|11|Immobilisations en cours anciennes|PREVU|-|Registre projets, date et mouvements|Lister projets sans mouvement depuis seuil défini|Retards ne démontrent pas dépréciation
+IMO|9|Actifs cédés encore actifs|PREVU|-|Registre actif, cessions, dates|Repérer cessions avec amortissements ou présence résiduelle|Contrôler date de transfert
+INC|2|Licences arrivées à échéance|PREVU|-|Registre licences et contrats, dates|Lister licences expirées encore inscrites|Renouvellement tacite et droits perpétuels à distinguer
+INC|11|Prêts échus non recouvrés|PREVU|-|Prêts, échéances, paiements, garanties|Comparer échéances et règlements imputés|Renégociations et paiements non affectés
+TRE|5|Transferts internes non appariés|PREVU|-|Mouvements de comptes de trésorerie, devise, dates, références|Proposer paires inverses entre comptes|Différences de change, frais et délais à expliquer
+TRE|8|Recettes espèces non déposées|PREVU|-|Journal caisse, bordereaux banque, dates, montants|Comparer recettes destinées au dépôt et dépôts|Fonds conservés ou regroupements autorisés à exclure
+PAY|2|Paie de salariés sortis|PREVU|-|Paie et RH: salarié, date départ, période|Lister paiements après départ|Solde de tout compte et régularisations à examiner
+PAY|12|Virements de paie dupliqués|PREVU|-|Liste paiement, identifiant salarié, date, montant|Identifier doublons ou paiements excédant le net|Acomptes et corrections autorisés
+PAY|11|Rapprochement journal de paie-GL|PREVU|-|Rubriques de paie et GL, mapping des comptes|Comparer totaux agrégés par rubrique et compte|Vérifier période et population
+FIS|1|Pont de TVA comptable-déclarée|PREVU|-|Journaux, déclarations, catégories fiscales|Comparer bases et montants après pont des écarts|Taux et exigibilité selon juridiction, jamais codés par défaut
+FIS|4|Acomptes fiscaux non imputés|PREVU|-|Quittances, liquidations et GL fiscal|Rapprocher règlements et imputations|Ne vérifie pas l'admissibilité juridique
+FIN|3;4|Recalcul des intérêts contractuels|PREVU|-|Contrat, échéances, base jours, taux, dates|Recalcul selon convention du contrat et comparer|Variations de taux et frais à distinguer
+FIN|8|Suivi chiffré des covenants|PREVU|-|Clauses, données comptables, seuils contractuels|Recalculer ratios définis par contrat|Ne décide pas de classification ni de violation juridique
+CAP|7|Pont des capitaux propres|PREVU|-|États N-1, balance N, affectations, variations|Rapprocher ouverture, résultat et mouvements|Retraitements doivent être approuvés
+PRO|9|Références communes dettes-provisions|PREVU|-|Registre provisions, dettes, référence obligation|Détecter références partagées et montants proches|Une obligation peut légitimement être ventilée
+PRO|12|Biais rétrospectif des estimations|PREVU|-|Estimations historiques, dénouements et dates|Comparer différences signées et tendances|Pas d'inférence d'intention; ajuster changements de conditions
+PAR|6|Réciprocité des comptes intragroupe|PREVU|-|Balances de deux contreparties, références et devise|Comparer soldes réciproques et échanges en transit|Périmètre et traduction monétaire à confirmer
+CON|1;5|Sensibilité de trésorerie prévisionnelle|PREVU|-|Flux prévisionnels, solde initial, scénarios, dates|Recalculer soldes et déficits sous hypothèses paramétrées|Un scénario n'est pas une prévision certaine
+PRE|8|Pont trésorerie tableau des flux|PREVU|-|États, balance, tableau flux et mapping|Comparer variation de trésorerie et total des flux|Opérations non monétaires et périmètre à traiter
+PRE|4|Comparatifs après reclassement|PREVU|-|États N-1 approuvés, pont de retraitement et états N|Rapprocher chaque poste comparatif après retraitements|Ne valide pas le bien-fondé des retraitements
+PRE|14|Agrégation des anomalies non corrigées|PREVU|-|Registre anomalies, postes, montants, statut et nature|Totaliser par poste et direction sans masquer les effets bruts|Décision de matérialité non automatique

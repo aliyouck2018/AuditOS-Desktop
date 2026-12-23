@@ -1,0 +1,51 @@
+GOU|2|Le conseil fixe des seuils de délégation et examine les dérogations|Matrice de délégation et registre des dérogations
+GOU|8|Un canal confidentiel indépendant permet de signaler les incidents sans recours hiérarchique obligatoire|Procédure de signalement et dossier anonymisé
+GOU|13|Les responsables des actions déclarent échéance et preuve de clôture à l'organe de supervision|Registre des actions et justificatifs
+SI|1|Un rapprochement périodique des comptes actifs et du registre RH détecte les comptes orphelins|Export comptes actifs et liste des départs
+SI|5|Les rejets d'interface sont placés dans une file contrôlée jusqu'à correction|Journal des rejets et tickets résolus
+SI|9|Une restauration est testée sur un environnement isolé avec contrôle des totaux|Rapport d'essai et empreintes restaurées
+CLT|3|La reprise d'un lot d'import nécessite un identifiant unique et une revue des rejets|Registre de lots et alertes de doublons
+CLT|6|Le calendrier de clôture définit dates de réception et revue des écritures tardives|Calendrier et liste des écritures tardives
+CLT|8|Le responsable financier signe un rapprochement indépendant par compte avant diffusion|Tableau signé GL-balance
+VEN|1|La facturation est bloquée jusqu'à la preuve de livraison ou d'avancement autorisé|Paramétrage de facturation et échantillon de validations
+VEN|7|Les limites de crédit et les arriérés déclenchent l'examen du dossier de recouvrement|Alertes crédit et dossiers de recouvrement
+VEN|10|Les acomptes sont suivis dans un registre distinct lié aux commandes|Registre des acomptes par commande
+ACH|1|Les réceptions non facturées font l'objet d'une estimation séparée à la clôture|Liste réception sans facture et estimation
+ACH|3|Le système recherche la combinaison fournisseur, référence et montant avant paiement|Journal des alertes et dérogations
+ACH|4|Les changements de RIB sont confirmés via un contact antérieur indépendant|Trace de rappel indépendant
+STK|1|Les recomptages des écarts sont réalisés par une équipe distincte du gardien du stock|Feuilles de recomptage signées
+STK|6|Les bons d'expédition et de réception autour de la clôture sont numérotés et isolés|Registre des derniers et premiers bons
+STK|9|Les articles sans mouvement sont identifiés et revus avec les responsables commerciaux|Rapport d'ancienneté et décisions
+IMO|3|Les titres et contrats d'acquisition sont archivés par identifiant d'actif|Registre de titres et liens documentaires
+IMO|5|La mise en service est validée par le responsable technique avant lancement des amortissements|PV de mise en service
+IMO|9|La sortie physique d'un actif exige un bon de cession transmis au comptable|Bon de sortie et registre d'actifs
+INC|1|Les jalons de développement et décisions de capitalisation sont approuvés par projet|Dossier de jalons et autorisations
+INC|9|Les états financiers des participations sont collectés et analysés à chaque clôture|Dossier annuel des participations
+INC|11|Les prêts échus font l'objet d'un suivi des incidents et garanties|Échéancier et dossiers d'incident
+TRE|1|Le registre bancaire est rapproché des contrats, mandats et relevés enregistrés|Registre des comptes et mandats
+TRE|3|Le réviseur du rapprochement bancaire n'initie pas les règlements correspondants|Signature de revue et liste des habilitations
+TRE|10|Les bénéficiaires et limites de virement sont contrôlés avant libération|Journal des bénéficiaires et autorisations
+PAY|1|Le registre RH est comparé aux bénéficiaires bancaires du fichier de paie|Rapprochement RH-paies et bénéficiaires
+PAY|8|Le solde des congés est rapproché du système RH avant clôture|Registre congés et rapprochement
+PAY|13|Le salarié confirme tout changement bancaire par un canal identifié avant activation|Preuve de confirmation et journal des modifications
+FIS|1|Les écarts entre base comptable et base déclarée sont expliqués par nature|Tableau de pont fiscal et validations
+FIS|3|Les retraitements fiscaux sont validés par un second intervenant avec justification|Feuille de retraitements et preuves
+FIS|8|Les délais de réponse aux notifications fiscales sont suivis avec un responsable nommé|Registre notifications, échéances et réponses
+FIN|1|Les mouvements de trésorerie d'origine financière sont rapprochés des nouveaux contrats|Registre encaissements de financement
+FIN|8|Le conseil est informé des clauses proches de leurs limites et des demandes de dispense|Tableau d'alertes covenants et PV
+FIN|10|Les achats et engagements de location sont recensés auprès de chaque service|Questionnaire contrats et registre consolidé
+CAP|2|Les projets de modification statutaire sont rapprochés des formalités accomplies avant enregistrement|Dossier formalités et dates d'effet
+CAP|5|Le service juridique confirme les bénéficiaires et restrictions avant mise en paiement|Registre bénéficiaires et validation
+CAP|8|Un responsable suit séparément les conditions et dépenses éligibles de chaque aide|Tableau de conditions et dépenses
+PRO|1|Les responsables opérationnels confirment les différends non transmis au service juridique|Questionnaire litiges des services
+PRO|3|Une personne indépendante du modèle examine sensibilité et hypothèses clés|Note de challenge et réponses
+PRO|9|Une référence d'obligation est également exigée sur les dettes liées pour détecter le recouvrement|Rapprochement dettes-provisions
+PAR|1|Les déclarations sont renouvelées à chaque changement de mandat ou d'intérêt|Historique déclarations actualisées
+PAR|6|Les écarts de soldes liés ont une échéance et un responsable assignés|Registre des écarts et résolution
+PAR|10|Les achats inhabituels sont examinés au regard des intérêts déclarés|Revue tiers inhabituels et dossiers de décision
+CON|1|La trésorerie prévisionnelle est comparée chaque mois au réalisé et recalibrée|Tableau écarts prévision-réel
+CON|3|Les échéances critiques disposent d'une source de financement identifiable et d'une solution alternative documentée|Plan de couverture des échéances
+CON|7|Le service juridique et la finance se prononcent explicitement sur les faits nouveaux après clôture|Déclarations de clôture actualisées
+PRE|1|Les versions de balance et états portent un identifiant commun verrouillé à l'approbation|Registre versions et approbations
+PRE|4|Les reclassements des comparatifs sont listés dans un pont chiffré séparé|Pont N-1 retraité et revue
+PRE|14|Les anomalies significatives par nature sont discutées même sous seuil quantitatif|Registre anomalies et décisions motivées

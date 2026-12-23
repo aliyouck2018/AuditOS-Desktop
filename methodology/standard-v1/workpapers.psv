@@ -1,0 +1,68 @@
+GOU|Structure de gouvernance et délégations|1;2;3;4;5|Organes;Matrice des délégations;Conflits déclarés
+GOU|Compétences et supervision|6;7;13;14;15|Responsabilités;Compétences;Actions correctives
+GOU|Fraude et éthique|8;9;10|Canaux de signalement;Facteurs de pression;Mesures de réponse
+GOU|Environnement réglementaire et changements|11;12|Registre des textes;Activités nouvelles;Impact sur contrôles
+SI|Habilitations et comptes utilisateurs|1;2;3;13|Population utilisateurs;Droits;Départs;Accès prestataires
+SI|Changements et interfaces comptables|4;5;6;7;12|Tickets;Versions;Lots;Totaux de contrôle
+SI|Traçabilité et résilience|8;9;14|Journaux;Essai de restauration;Incidents
+SI|Intégrité des rapports et fichiers|10;11;15|Source;Formules;Validation du rapport
+CLT|Écritures manuelles et contournement|1;2;12;15|Journal;Auteur;Justification;Approbation
+CLT|Intégrité du Grand Livre|3;4;5;8;11|Dataset;Doublons;Séquences;Écarts GL-balance
+CLT|Ouverture et coupure|6;7;9|Exercices;À-nouveaux;Dates et apurement
+CLT|Imputations et revue analytique|10;13;14|Compte;Nature;Variation;Justification
+VEN|Réalité et exhaustivité des ventes|1;2;3;11|Commande;Livraison;Facture;Avancement
+VEN|Avoirs et séparation des exercices|4;5;10|Avoir;Date de livraison;Acompte
+VEN|Créances et recouvrement|6;7;8;9|Tiers;Confirmation;Ancienneté;Encaissement
+VEN|Transactions particulières et présentation|12;13;14;15|Partie liée;Devise;Base TVA;Présentation
+ACH|Exhaustivité des dettes et charges|1;7;10;13|Réception;Facture;Échéance;Provision
+ACH|Réalité et autorisation des dépenses|2;5;6;9|Commande;Service fait;Prix;Autorisation
+ACH|Paiements et référentiel fournisseurs|3;4;8;12|Référence;RIB;Avance;Confirmation
+ACH|Classement et opérations particulières|11;14;15|Devise;Nature;Partie liée
+STK|Observation d'inventaire|1;2;3;14|Lieu;Article;Quantité;Recomptage
+STK|Droits et coupure de stocks|4;5;6|Propriétaire;Lieu;Bon de mouvement
+STK|Valorisation des coûts|7;8;11;12|Coût unitaire;Unité;Composantes;Avancement
+STK|Dépréciation et variations|9;10;13;15|Ancienneté;Valeur réalisable;Variation;Marge
+IMO|Existence et droits des actifs|1;2;3;12|Identifiant actif;Localisation;Titre;Avance
+IMO|Acquisition et mise en service|4;5;11;13|Facture;Coût;Date service;État du chantier
+IMO|Amortissements et perte de valeur|6;7;8|Durée;Base;Amortissement;Indice
+IMO|Cessions locations et aides|9;10;14;15|Acte;Prix;Contrat;Subvention
+INC|Capitalisation incorporelle|1;4;5|Projet;Phase;Coûts admissibles
+INC|Droits et évaluation incorporelle|2;3;6;7|Licence;Durée;Droit;Indice de perte
+INC|Participations et créances financières|8;9;10;11|Titre;Valeur;Revenu;Recouvrement
+INC|Transactions financières particulières|12;13;14;15|Cession;Maturité;Engagement;Partie liée
+TRE|Confirmation des disponibilités|1;2;9;11|Banque;Numéro masqué;Confirmation;Restriction
+TRE|Rapprochement bancaire et flux|3;4;5;15|Relevé;GL;Écart;Dénouement
+TRE|Caisse et paiements|6;7;8;10|Caisse;Pièce;Autorisation;Dépôt
+TRE|Évaluation et classement des soldes|12;13;14|Devise;Cours;Frais;Découvert
+PAY|Existence et référentiel salariés|1;2;3;13|Identifiant salarié;Contrat;Départ;RIB masqué
+PAY|Calcul et déclarations de paie|4;5;6;7|Heures;Prime;Base;Déclaration
+PAY|Obligations envers le personnel|8;9;10;14|Congés;Indemnités;Avances;Période
+PAY|Rapprochement et classement paie|11;12;15|Masse salariale;GL;Paiement;Affectation
+FIS|TVA et qualification des opérations|1;2;10;13|Base;Déclaration;Facture;Exception
+FIS|Impôt courant et paiements|3;4;5;12|Résultat imposable;Acompte;Retenue;Avis
+FIS|Dettes crédits et litiges|6;7;8;9|Obligation;Échéance;Crédit;Notification
+FIS|Fiscalité spécifique et annexe|11;14;15|Avantage;Devise;Information fiscale
+FIN|Exhaustivité et existence de la dette|1;2;7;9|Prêteur;Contrat;Solde;Maturité;Sûreté
+FIN|Intérêts frais et devises|3;4;5;6|Taux;Période;Frais;Devise
+FIN|Covenants et restructurations|8;13;14;15|Clause;Ratio;Dispense;Avenant
+FIN|Financement-location et paiements|10;11;12|Contrat;Qualification;Principal;Intérêt
+CAP|Capital et réserves|1;2;3;4|Acte;Souscription;Libération;Réserve
+CAP|Distribution et affectation|5;6;7;11|Décision;Résultat;Dividende;Report
+CAP|Subventions et aides|8;9;10;13|Convention;Condition;Reprise;Remboursement
+CAP|Mouvements et comptes d'associés|12;14;15|Mouvement;Contrepartie;Justification
+PRO|Litiges et obligations|1;2;6;7;14|Dossier;Événement;Obligation;Engagement
+PRO|Modèles et données|3;5;8;10;11|Hypothèse;Donnée;Taux;Sensibilité
+PRO|Mouvements et revue rétrospective|4;9;12;15|Ouverture;Dotation;Utilisation;Dénouement
+PRO|Droits éventuels|13|Événement;Droit;Incertitude;Traitement
+PAR|Registre des parties liées|1;7;10|Relation;Tiers;Intérêt;Qualification
+PAR|Opérations avec parties liées|2;3;12;13;15|Contrat;Service;Prix;Comparables
+PAR|Soldes et engagements liés|4;5;6;9;11|Solde;Échéance;Garantie;Confirmation
+PAR|Présentation des relations et rémunérations|8;14|Rémunération;Relation;Information
+CON|Prévisions et facteurs économiques|1;2;5;6|Prévision;Hypothèse;Scénario;Sensibilité
+CON|Financement et plans d'action|3;4;13|Échéance;Ligne;Soutien;Action
+CON|Événements postérieurs|7;8;9;10;14|Date;Condition à la clôture;Effet;Communication
+CON|Base de préparation et informations|11;12;15|Décision;Incertitude;Note;Rapport
+PRE|Rapprochement des états et classement|1;2;3;12|Rubrique;Compte;Montant;Unité
+PRE|Comparatifs et méthodes|4;5;6;7;13|Poste N/N-1;Méthode;Retraitement;Référentiel
+PRE|Flux et annexes|8;9;10;11|Flux;Tableau annexe;Source;Engagement
+PRE|Anomalies et version finale|14;15|Anomalie;Décision;Version;Approbation
