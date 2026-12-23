@@ -1,5 +1,7 @@
 //! M1: native authority for first-launch configuration and capability decisions.
 //! Stores only cabinet settings, not audit missions or customer records.
+mod profile_lease;
+pub use profile_lease::{LeaseError, ProfileLease};
 use aes_gcm::{aead::{Aead,KeyInit,Payload},Aes256Gcm,Nonce};
 use rand::{rngs::OsRng,RngCore};
 use serde::{Deserialize,Serialize};
