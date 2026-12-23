@@ -1,0 +1,111 @@
+{
+  "platform": "Linux-6.18.64-x86_64-with-glibc2.41",
+  "python": "3.12.16",
+  "polars": "2.2.0",
+  "memory_bytes": 10451402752,
+  "note": "Linux synthetic, CSV unencrypted temporary, test-only. RSS sampled in same process; not Windows UI benchmark.",
+  "results": [
+    {
+      "rows": 100000,
+      "expected_debit_credit_xaf": 250025000,
+      "actual": {
+        "rows": 100000,
+        "debit": 250025000,
+        "credit": 250025000,
+        "unique_ids": 100000
+      },
+      "by_account": [
+        {
+          "account": "411100",
+          "debit": 250025000,
+          "credit": 0
+        },
+        {
+          "account": "701100",
+          "debit": 0,
+          "credit": 250025000
+        }
+      ],
+      "filter_count": 5000,
+      "times": {
+        "generate_csv_s": 0.0266,
+        "csv_to_parquet_s": 0.03,
+        "totals_uniqueness_s": 0.0218,
+        "group_by_account_s": 0.0081,
+        "filtered_count_s": 0.0044
+      },
+      "peak_process_rss_mib": 113.2,
+      "csv_bytes": 3077863,
+      "parquet_bytes": 286435,
+      "status": "PASS"
+    },
+    {
+      "rows": 1000000,
+      "expected_debit_credit_xaf": 2500250000,
+      "actual": {
+        "rows": 1000000,
+        "debit": 2500250000,
+        "credit": 2500250000,
+        "unique_ids": 1000000
+      },
+      "by_account": [
+        {
+          "account": "411100",
+          "debit": 2500250000,
+          "credit": 0
+        },
+        {
+          "account": "701100",
+          "debit": 0,
+          "credit": 2500250000
+        }
+      ],
+      "filter_count": 50000,
+      "times": {
+        "generate_csv_s": 0.1136,
+        "csv_to_parquet_s": 0.0585,
+        "totals_uniqueness_s": 0.0257,
+        "group_by_account_s": 0.0068,
+        "filtered_count_s": 0.0033
+      },
+      "peak_process_rss_mib": 304.1,
+      "csv_bytes": 31778323,
+      "parquet_bytes": 2242283,
+      "status": "PASS"
+    },
+    {
+      "rows": 5000000,
+      "expected_debit_credit_xaf": 12501250000,
+      "actual": {
+        "rows": 5000000,
+        "debit": 12501250000,
+        "credit": 12501250000,
+        "unique_ids": 5000000
+      },
+      "by_account": [
+        {
+          "account": "411100",
+          "debit": 12501250000,
+          "credit": 0
+        },
+        {
+          "account": "701100",
+          "debit": 0,
+          "credit": 12501250000
+        }
+      ],
+      "filter_count": 250000,
+      "times": {
+        "generate_csv_s": 0.2714,
+        "csv_to_parquet_s": 0.1957,
+        "totals_uniqueness_s": 0.0748,
+        "group_by_account_s": 0.0183,
+        "filtered_count_s": 0.0054
+      },
+      "peak_process_rss_mib": 723.0,
+      "csv_bytes": 163335923,
+      "parquet_bytes": 9381488,
+      "status": "PASS"
+    }
+  ]
+}

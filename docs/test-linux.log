@@ -1,0 +1,15 @@
+test_document (test_poc.TestM0.test_document) ... ok
+test_evidence_authentication_and_hash (test_poc.TestM0.test_evidence_authentication_and_hash) ... ok
+test_polars_golden (test_poc.TestM0.test_polars_golden) ... ok
+test_pull_convergence_and_scope (test_poc.TestM0.test_pull_convergence_and_scope) ... ok
+test_rollback_and_pending (test_poc.TestM0.test_rollback_and_pending) ... ok
+test_sqlcipher_wrong_key_and_restore (test_poc.TestM0.test_sqlcipher_wrong_key_and_restore) ... 2026-12-23 10:53:36.313: ERROR CORE sqlcipher_page_cipher: hmac check failed for pgno=1
+2026-12-23 10:53:36.313: ERROR CORE sqlite3Codec: error decrypting page 1 data: 1
+2026-12-23 10:53:36.313: ERROR CORE sqlcipher_codec_ctx_set_error 1
+ok
+test_two_poste_ack_loss_conflict_and_isolation (test_poc.TestM0.test_two_poste_ack_loss_conflict_and_isolation) ... ok
+
+----------------------------------------------------------------------
+Ran 7 tests in 1.097s
+
+OK

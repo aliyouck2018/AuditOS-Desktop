@@ -1,0 +1,9 @@
+[package]
+name = "auditos-poc-core"
+version = "0.1.0"
+edition = "2021"
+[lib]
+path = "src/lib.rs"
+[[bin]]
+name = "auditos-poc-core"
+path = "src/main.rs"

@@ -1,0 +1,16 @@
+.venv/
+__pycache__/
+*.pyc
+node_modules/
+dist/
+target/
+.poc-data/
+*.db
+*.db-wal
+*.db-shm
+*.parquet
+*.csv
+*.pdf
+.env
+
+node_modules
