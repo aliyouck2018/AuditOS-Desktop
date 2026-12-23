@@ -27,6 +27,9 @@ export async function business<T>(request:BusinessRequest):Promise<T>{
  return invoke<T>('business_dispatch',{request});
 }
 const errors:Record<string,string>={
+ BUSINESS_DATABASE_MISSING:'La base métier attendue est introuvable. Aucune recréation. Fermez AuditOS et restaurez la sauvegarde correspondante.',
+ BUSINESS_BINDING_MISMATCH:'La base ne correspond pas au profil protégé. Aucune réinitialisation.',
+ BUSINESS_INITIALIZATION_INTERRUPTED:'Initialisation interrompue. Fichiers conservés ; contactez le support.', 
  BUSINESS_NATIVE_REQUIRED:'Le moteur métier exige l’application native AuditOS. Cette page web ne stocke aucune donnée.',
  BUSINESS_CONSTRAINT:'Cette référence existe déjà, ou une relation requise n’est pas valide.',
  BUSINESS_INVALID_FIELD:'Vérifiez les champs obligatoires et leurs longueurs.',

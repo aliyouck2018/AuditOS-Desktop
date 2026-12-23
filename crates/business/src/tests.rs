@@ -14,6 +14,7 @@ fn profile() -> Profile {
         },
         edition: Edition::Standard,
         role: "local_admin".into(),
+        business_binding: None,
     }
 }
 fn client() -> ClientInput {
@@ -394,4 +395,140 @@ fn native_service_contract_requires_profile_and_rejects_untrusted_fields() {
         &master
     )
     .is_err());
+}
+
+fn local_service(p: &Path, master: [u8; 32]) -> Result<LocalService> {
+    let lease = auditos_foundation::ProfileLease::acquire(p).unwrap();
+    LocalService::new(
+        lease,
+        auditos_foundation::Store::new(p.to_path_buf(), master, Edition::Standard),
+        &master,
+    )
+}
+#[test]
+fn initialized_database_loss_never_recreates_and_restoration_reopens() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("foundation-profile-v1.enc");
+    let database = d.path().join("business-v1.db");
+    let saved = d.path().join("saved.db");
+    let master = [12; 32];
+    let mut s = local_service(&p, master).unwrap();
+    s.initialize_profile(profile().cabinet).unwrap();
+    s.execute(Request::AddClient { input: client() }).unwrap();
+    drop(s);
+    let raw = std::fs::read(&p).unwrap();
+    std::fs::rename(&database, &saved).unwrap();
+    assert_eq!(
+        local_service(&p, master).err().unwrap(),
+        "BUSINESS_DATABASE_MISSING"
+    );
+    assert!(!database.exists());
+    assert_eq!(std::fs::read(&p).unwrap(), raw);
+    std::fs::rename(&saved, &database).unwrap();
+    let mut s = local_service(&p, master).unwrap();
+    assert_eq!(
+        s.execute(Request::Snapshot {}).unwrap()["clients"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+#[test]
+fn pending_initialization_restarts_before_create_or_after_commit() {
+    use auditos_foundation::{BusinessBinding, BusinessState, Store};
+    for committed in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("foundation-profile-v1.enc");
+        let database = d.path().join("business-v1.db");
+        let master = [13; 32];
+        let store = Store::new(p.clone(), master, Edition::Standard);
+        let profile = store.initialize(profile().cabinet).unwrap(); // existing M1 profile
+        let identity = id();
+        store
+            .bind_business(BusinessBinding {
+                id: identity.clone(),
+                state: BusinessState::Pending,
+            })
+            .unwrap();
+        if committed {
+            let r =
+                Repository::create(&database, &derive_key(&master), &profile, &identity).unwrap();
+            drop(r)
+        }
+        let mut s = local_service(&p, master).unwrap();
+        assert!(s.execute(Request::Snapshot {}).unwrap()["clients"]
+            .as_array()
+            .unwrap()
+            .is_empty());
+        let b = store.load().unwrap().unwrap().business_binding.unwrap();
+        assert_eq!(b.id, identity);
+        assert_eq!(b.state, BusinessState::Ready);
+        assert!(store
+            .bind_business(BusinessBinding {
+                id: id(),
+                state: BusinessState::Ready
+            })
+            .is_err());
+    }
+}
+#[test]
+fn incomplete_initialization_and_replacement_database_refused() {
+    use auditos_foundation::{BusinessBinding, BusinessState, Store};
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("foundation-profile-v1.enc");
+    let database = d.path().join("business-v1.db");
+    let master = [14; 32];
+    let store = Store::new(p.clone(), master, Edition::Standard);
+    let profile = store.initialize(profile().cabinet).unwrap();
+    let identity = id();
+    store
+        .bind_business(BusinessBinding {
+            id: identity.clone(),
+            state: BusinessState::Pending,
+        })
+        .unwrap();
+    std::fs::write(&database, []).unwrap();
+    let mut s = local_service(&p, master).unwrap();
+    assert_eq!(
+        s.execute(Request::Snapshot {}).unwrap_err(),
+        "BUSINESS_INITIALIZATION_INTERRUPTED"
+    );
+    assert_eq!(std::fs::metadata(&database).unwrap().len(), 0);
+    drop(s);
+    std::fs::remove_file(&database).unwrap(); // simulated operator intervention, not implementation
+    let foreign = Repository::create(&database, &derive_key(&master), &profile, &id()).unwrap();
+    drop(foreign);
+    let raw = std::fs::read(&database).unwrap();
+    let mut s = local_service(&p, master).unwrap();
+    assert_eq!(
+        s.execute(Request::Snapshot {}).unwrap_err(),
+        "BUSINESS_BINDING_MISMATCH"
+    );
+    assert_eq!(std::fs::read(&database).unwrap(), raw);
+}
+#[test]
+fn existing_development_m2_database_adopted_with_existing_identity() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("foundation-profile-v1.enc");
+    let database = d.path().join("business-v1.db");
+    let master = [15; 32];
+    let store = auditos_foundation::Store::new(p.clone(), master, Edition::Standard);
+    let profile = store.initialize(profile().cabinet).unwrap();
+    let identity = id();
+    let mut r = Repository::create(&database, &derive_key(&master), &profile, &identity).unwrap();
+    r.add_client(client()).unwrap();
+    drop(r);
+    let mut s = local_service(&p, master).unwrap();
+    assert_eq!(
+        s.execute(Request::Snapshot {}).unwrap()["clients"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        store.load().unwrap().unwrap().business_binding.unwrap().id,
+        identity
+    );
 }

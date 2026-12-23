@@ -1,6 +1,6 @@
 //! M2 local business engine. No frontend-supplied identity or filesystem path.
 use auditos_foundation::{ensure_pack, Edition, Pack, Profile};
-use rusqlite::{params, Connection, OptionalExtension, Transaction};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use uuid::Uuid;
@@ -211,13 +211,56 @@ pub struct Repository {
     cipher_version: String,
 }
 impl Repository {
+    // Legacy fixture helper only. Production must choose explicit open or create.
+    #[cfg(test)]
     pub fn open(path: &Path, key: &[u8; 32], profile: &Profile) -> Result<Self> {
+        if path.try_exists().map_err(|_| "BUSINESS_PATH_ERROR")? {
+            Self::open_existing(path, key, profile, None)
+        } else {
+            Self::create(path, key, profile, &id())
+        }
+    }
+    fn open_existing(
+        path: &Path,
+        key: &[u8; 32],
+        profile: &Profile,
+        expected: Option<&str>,
+    ) -> Result<Self> {
+        Self::open_inner(path, key, profile, expected, false)
+    }
+    fn create(path: &Path, key: &[u8; 32], profile: &Profile, identity: &str) -> Result<Self> {
+        Self::open_inner(path, key, profile, Some(identity), true)
+    }
+    fn open_inner(
+        path: &Path,
+        key: &[u8; 32],
+        profile: &Profile,
+        expected: Option<&str>,
+        create: bool,
+    ) -> Result<Self> {
         if profile.role != "local_admin" || profile.cabinet.mode != auditos_foundation::Mode::Local
         {
             return Err("BUSINESS_ACCESS_DENIED".into());
         }
         let exists = path.try_exists().map_err(|_| "BUSINESS_PATH_ERROR")?;
-        let mut conn = db(Connection::open(path))?;
+        if !create && !exists {
+            return Err("BUSINESS_DATABASE_MISSING".into());
+        }
+        if create && exists {
+            return Err("BUSINESS_DATABASE_EXISTS".into());
+        }
+        // Reserve the path without overwriting; SQLite itself never uses CREATE here.
+        if create {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(path)
+                .map_err(|_| "BUSINESS_DATABASE_EXISTS_OR_WRITE_FAILED")?;
+        }
+        let mut conn = db(Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE,
+        ))?;
         let key_pragma = Zeroizing::new(format!("PRAGMA key = \"x'{}'\";", hex::encode(key)));
         db(conn.execute_batch(&key_pragma))?;
         let cipher_version: String = conn
@@ -234,12 +277,12 @@ impl Repository {
         db(conn.execute_batch("PRAGMA foreign_keys=ON; PRAGMA journal_mode=DELETE; PRAGMA temp_store=MEMORY; PRAGMA secure_delete=ON; PRAGMA cipher_memory_security=ON;"))?;
         let version: i64 = db(conn.query_row("PRAGMA user_version", [], |r| r.get(0)))?;
         if version == 0 {
-            if exists {
+            if !create {
                 return Err("BUSINESS_SCHEMA_UNKNOWN".into());
             }
             let tx = db(conn.transaction())?;
             db(tx.execute_batch(include_str!("../migrations/001_initial.sql")))?;
-            let firm = id();
+            let firm = expected.ok_or("BUSINESS_BINDING_MISMATCH")?.to_string();
             let actor = id();
             db(tx.execute(
                 "INSERT INTO firm VALUES(?,?,?,?,?)",
@@ -267,6 +310,9 @@ impl Repository {
             return Err("BUSINESS_PROFILE_MISMATCH".into());
         }
         let (firm_id,actor_id):(String,String)=conn.query_row("SELECT f.id,a.id FROM firm f JOIN actor a ON a.firm_id=f.id WHERE f.legal_name=? AND f.country=? AND f.currency=? AND f.profile_actor=? AND a.role='local_admin' AND a.active=1 AND a.display_name=f.profile_actor",params![profile.cabinet.name,profile.cabinet.country,profile.cabinet.currency,profile.cabinet.actor],|r|Ok((r.get(0)?,r.get(1)?))).map_err(|_|"BUSINESS_PROFILE_MISMATCH")?;
+        if expected.is_some_and(|id| id != firm_id) {
+            return Err("BUSINESS_BINDING_MISMATCH".into());
+        }
         if version == 1 {
             let tx = db(conn.transaction())?;
             db(tx.execute_batch(include_str!("../migrations/002_documents.sql")))?;

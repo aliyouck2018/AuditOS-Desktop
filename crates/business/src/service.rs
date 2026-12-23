@@ -1,7 +1,7 @@
 //! Shared service used by the Tauri command adapter and isolated integration harness.
 //! Renderer inputs never contain a path, identity, edition, or key.
 use super::*;
-use auditos_foundation::{CabinetInput, ProfileLease, Store};
+use auditos_foundation::{BusinessBinding, BusinessState, CabinetInput, ProfileLease, Store};
 use std::path::PathBuf;
 
 #[derive(Deserialize)]
@@ -105,6 +105,17 @@ impl LocalService {
                 }
             }
         }
+        if profile
+            .as_ref()
+            .and_then(|p| p.business_binding.as_ref())
+            .is_some_and(|b| b.state == BusinessState::Ready)
+            && !self
+                .database
+                .try_exists()
+                .map_err(|_| "BUSINESS_PATH_ERROR")?
+        {
+            return Err("BUSINESS_DATABASE_MISSING".into());
+        }
         Ok(profile)
     }
     pub fn initialize_profile(&self, input: CabinetInput) -> Result<Profile> {
@@ -116,14 +127,88 @@ impl LocalService {
     pub fn check_pack(&self, pack: Pack) -> Result<()> {
         self.profile.check_pack(pack)
     }
+    fn ensure_no_residuals(&self) -> Result<()> {
+        let parent = self.database.parent().ok_or("BUSINESS_PATH_ERROR")?;
+        for n in [
+            "business-v1.db-journal",
+            "business-v1.db-wal",
+            "business-v1.db-shm",
+        ] {
+            if parent
+                .join(n)
+                .try_exists()
+                .map_err(|_| "BUSINESS_PATH_ERROR")?
+            {
+                return Err("BUSINESS_INITIALIZATION_INTERRUPTED".into());
+            }
+        }
+        Ok(())
+    }
     fn repo(&mut self) -> Result<&mut Repository> {
         let profile = self.read_profile()?.ok_or("PROFILE_REQUIRED")?;
         if self.repo.is_none() {
-            self.repo = Some(Repository::open(
-                &self.database,
-                &self.business_key,
-                &profile,
-            )?);
+            let exists = self
+                .database
+                .try_exists()
+                .map_err(|_| "BUSINESS_PATH_ERROR")?;
+            let binding = profile.business_binding.clone();
+            let r = match binding {
+                Some(b) if b.state == BusinessState::Ready => Repository::open_existing(
+                    &self.database,
+                    &self.business_key,
+                    &profile,
+                    Some(&b.id),
+                )?,
+                Some(b) => {
+                    if exists {
+                        Repository::open_existing(
+                            &self.database,
+                            &self.business_key,
+                            &profile,
+                            Some(&b.id),
+                        )
+                        .map_err(|e| {
+                            if e == "BUSINESS_SCHEMA_UNKNOWN" {
+                                "BUSINESS_INITIALIZATION_INTERRUPTED".into()
+                            } else {
+                                e
+                            }
+                        })?
+                    } else {
+                        self.ensure_no_residuals()?;
+                        Repository::create(&self.database, &self.business_key, &profile, &b.id)?
+                    }
+                }
+                None if exists => {
+                    Repository::open_existing(&self.database, &self.business_key, &profile, None)?
+                }
+                None => {
+                    self.ensure_no_residuals()?;
+                    let binding = BusinessBinding {
+                        id: id(),
+                        state: BusinessState::Pending,
+                    };
+                    self.profile.bind_business(binding.clone())?;
+                    Repository::create(&self.database, &self.business_key, &profile, &binding.id)?
+                }
+            };
+            // No business operation is exposed before the protected profile marks this identity ready.
+            #[cfg(unix)]
+            std::fs::File::open(self.database.parent().ok_or("BUSINESS_PATH_ERROR")?)
+                .and_then(|f| f.sync_all())
+                .map_err(|_| "BUSINESS_PATH_ERROR")?;
+            self.profile.bind_business(BusinessBinding {
+                id: r.firm_id.clone(),
+                state: BusinessState::Ready,
+            })?;
+            self.repo = Some(r);
+        } else if !self
+            .database
+            .try_exists()
+            .map_err(|_| "BUSINESS_PATH_ERROR")?
+        {
+            // A file moved while the process is running must not be silently used through an old handle.
+            return Err("BUSINESS_DATABASE_MISSING".into());
         }
         Ok(self.repo.as_mut().expect("initialized"))
     }
