@@ -1,7 +1,7 @@
 {
   "name": "auditos-desktop",
-  "version": "0.3.0",
-  "description": "AuditOS M2 Clients and missions developer preview",
+  "version": "0.5.0",
+  "description": "AuditOS M4 Risks and planning developer preview",
   "scripts": {
     "dev": "vite --host 127.0.0.1",
     "build": "tsc --noEmit && vite build",

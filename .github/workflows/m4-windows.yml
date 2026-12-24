@@ -1,0 +1,37 @@
+name: M4 Windows installer (manual, after audit)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: rustup update stable
+      - run: cargo test --locked --manifest-path crates/foundation/Cargo.toml
+      - run: cargo test --locked --manifest-path crates/business/Cargo.toml
+      - run: npm ci
+        working-directory: apps/desktop
+      - run: npm test
+        working-directory: apps/desktop
+      - run: npm run tauri -- build --bundles nsis
+        working-directory: apps/desktop
+      - name: Collect installer
+        shell: pwsh
+        run: |
+          $installers = @(Get-ChildItem apps/desktop/src-tauri/target/release/bundle/nsis/*.exe)
+          if ($installers.Count -ne 1) { throw "Expected one NSIS installer" }
+          New-Item -ItemType Directory -Path release -Force | Out-Null
+          Copy-Item $installers[0].FullName release/AuditOS_Setup_v0.5.0.exe
+          Get-FileHash release/AuditOS_Setup_v0.5.0.exe -Algorithm SHA256 | Format-List
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AuditOS_Setup_v0.5.0
+          path: release/AuditOS_Setup_v0.5.0.exe
+          if-no-files-found: error
+          retention-days: 3

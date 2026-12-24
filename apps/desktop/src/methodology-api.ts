@@ -1,4 +1,4 @@
-// Native contract for M4.2/M4.3 (wireframes await approval). No simulated storage.
+// Native contract for M4.2/M4.3 (wireframes approved). No simulated storage.
 import {business} from './business-api';
 type Evidence={id:string;fileName:string;version:number;sha256:string};
 type Rating='not_assessed'|'low'|'medium'|'high';
