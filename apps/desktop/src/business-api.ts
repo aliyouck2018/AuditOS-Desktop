@@ -1,5 +1,6 @@
 import type {Pack} from './domain';
 import type {PlanningRequest} from './planning-api';
+import type {MethodologyRequest} from './methodology-api';
 import {importErrors,type ImportRequest} from './import-api';
 export interface Client{ id:string;code:string;name:string;identifier:string;jurisdiction:string;sector:string;permanentVersion:number;notes:string }
 export interface Actor{id:string;name:string;role:'local_admin'|'associate'|'manager'|'auditor'|'read_only';active:boolean}
@@ -16,7 +17,7 @@ type ClientInput=Pick<Client,'code'|'name'|'identifier'|'jurisdiction'|'sector'|
 type MissionInput=Pick<Mission,'clientId'|'reference'|'missionType'|'mandate'|'periodStart'|'periodEnd'|'currency'|'pack'|'dueDate'|'leadActorId'>&{memberIds:string[]};
 type DecisionInput=Pick<Decision,'independence'|'conflict'|'decision'|'rationale'>;
 type TaskInput=Pick<Task,'title'|'dueDate'|'assigneeId'|'estimatedMinutes'>;
-export type BusinessRequest=ImportRequest|PlanningRequest|
+export type BusinessRequest=ImportRequest|PlanningRequest|MethodologyRequest|
  {action:'snapshot'}|{action:'add_client';input:ClientInput}|{action:'permanent_history';clientId:string}|
  {action:'add_permanent_version';clientId:string;notes:string}|{action:'reuse_permanent_version';clientId:string;version:number}|
  {action:'documents';clientId:string}|{action:'add_document';clientId:string;input:{fileName:string;contentBase64:string;seriesId:string|null}}|

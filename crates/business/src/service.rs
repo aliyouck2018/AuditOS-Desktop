@@ -249,10 +249,56 @@ pub enum Request {
         expected_version: i64,
         input: AssessmentInput,
     },
+    PreviewMateriality {
+        mission_id: String,
+        input: MaterialityInput,
+    },
     SaveMateriality {
         mission_id: String,
         expected_version: i64,
         input: MaterialityInput,
+    },
+    MethodologyCatalogue {
+        mission_id: String,
+    },
+    BindMethodology {
+        mission_id: String,
+        expected_hash: String,
+        rationale: String,
+        candidate_ack: bool,
+    },
+    MethodologyDetail {
+        mission_id: String,
+    },
+    MethodologyChange {
+        mission_id: String,
+        expected_revision: i64,
+        change: MethodChange,
+    },
+    MethodologyHistory {
+        mission_id: String,
+        kind: String,
+        entity_id: String,
+        before: i64,
+    },
+    ComparisonCandidates {
+        mission_id: String,
+    },
+    CompareMovements {
+        mission_id: String,
+        dataset_id: String,
+        prior_mission_id: String,
+        prior_dataset_id: String,
+        rationale: String,
+    },
+    ComparisonList {
+        mission_id: String,
+    },
+    ComparisonPage {
+        mission_id: String,
+        run_id: String,
+        after: String,
+        limit: usize,
     },
     Events {},
 }
@@ -653,11 +699,58 @@ impl LocalService {
                 expected_version,
                 input,
             } => r.save_assessment(&mission_id, expected_version, input),
+            Request::PreviewMateriality { mission_id, input } => {
+                let (currency, _) = r.planning_scope(&mission_id, false)?;
+                let (g, p, t) = crate::planning::calculate(&input)?;
+                Ok(
+                    serde_json::json!({"currency":currency,"globalMinor":g.to_string(),"performanceMinor":p.to_string(),"trivialMinor":t.to_string()}),
+                )
+            }
             Request::SaveMateriality {
                 mission_id,
                 expected_version,
                 input,
             } => r.save_materiality(&mission_id, expected_version, input),
+            Request::MethodologyCatalogue { mission_id } => r.methodology_catalogue(&mission_id),
+            Request::BindMethodology {
+                mission_id,
+                expected_hash,
+                rationale,
+                candidate_ack,
+            } => r.bind_methodology(&mission_id, &expected_hash, &rationale, candidate_ack),
+            Request::MethodologyDetail { mission_id } => r.methodology_detail(&mission_id),
+            Request::MethodologyChange {
+                mission_id,
+                expected_revision,
+                change,
+            } => r.methodology_change(&mission_id, expected_revision, change),
+            Request::MethodologyHistory {
+                mission_id,
+                kind,
+                entity_id,
+                before,
+            } => r.methodology_history(&mission_id, &kind, &entity_id, before),
+            Request::ComparisonCandidates { mission_id } => r.comparison_candidates(&mission_id),
+            Request::CompareMovements {
+                mission_id,
+                dataset_id,
+                prior_mission_id,
+                prior_dataset_id,
+                rationale,
+            } => r.compare_movements(
+                &mission_id,
+                &dataset_id,
+                &prior_mission_id,
+                &prior_dataset_id,
+                &rationale,
+            ),
+            Request::ComparisonList { mission_id } => r.comparison_list(&mission_id),
+            Request::ComparisonPage {
+                mission_id,
+                run_id,
+                after,
+                limit,
+            } => r.comparison_page(&mission_id, &run_id, &after, limit),
             Request::Events {} => val(r.events()?),
         }
     }

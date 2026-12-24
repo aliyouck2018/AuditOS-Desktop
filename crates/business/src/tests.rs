@@ -312,7 +312,7 @@ fn migration_from_real_v1_preserves_rows() {
     let (d, r) = setup();
     let file = d.path().join("business.db");
     // Remove only v2 objects within a temporary fixture to recreate a v1 schema.
-    r.conn.execute_batch("DROP TABLE materiality_version; DROP TABLE entity_assessment; DROP TABLE import_source_chunk; DROP TABLE import_stage_chunk; DROP TABLE import_stage; ALTER TABLE import_dataset DROP COLUMN source_chunked; DROP TABLE analysis_note; DROP TABLE bank_allocation; DROP TABLE bank_match; DROP TABLE data_run; DROP TABLE import_entry; DROP TABLE import_dataset; DROP TABLE import_profile; DROP TRIGGER permanent_document_no_update; DROP TRIGGER permanent_document_no_delete; DROP TABLE permanent_document; DROP TRIGGER permanent_note_no_update; DROP TRIGGER permanent_note_no_delete; PRAGMA user_version=1;").unwrap();
+    r.conn.execute_batch("DROP TABLE m4_compare_row; DROP TABLE m4_compare; DROP TABLE m4_record; DROP TABLE m4_binding; DROP TABLE m4_catalogue; DROP TABLE materiality_version; DROP TABLE entity_assessment; DROP TABLE import_source_chunk; DROP TABLE import_stage_chunk; DROP TABLE import_stage; ALTER TABLE import_dataset DROP COLUMN source_chunked; DROP TABLE analysis_note; DROP TABLE bank_allocation; DROP TABLE bank_match; DROP TABLE data_run; DROP TABLE import_entry; DROP TABLE import_dataset; DROP TABLE import_profile; DROP TRIGGER permanent_document_no_update; DROP TRIGGER permanent_document_no_delete; DROP TABLE permanent_document; DROP TRIGGER permanent_note_no_update; DROP TRIGGER permanent_note_no_delete; PRAGMA user_version=1;").unwrap();
     drop(r);
     // Write encrypted legacy rows directly, as the prior version did.
     let conn = Connection::open(&file).unwrap();
@@ -337,7 +337,7 @@ fn migration_from_real_v1_preserves_rows() {
         r.conn
             .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
             .unwrap(),
-        7
+        8
     );
     assert_eq!(r.add_permanent_version("legacy", "Notes V2").unwrap(), 2);
 }
@@ -741,7 +741,7 @@ fn import_xlsx_sheet_and_raw_exact_values() {
 fn migration_v2_to_v3_preserves_client_and_documents() {
     let (d, mut r) = setup();
     let c = r.add_client(client()).unwrap();
-    r.conn.execute_batch("DROP TABLE materiality_version; DROP TABLE entity_assessment; DROP TABLE import_source_chunk; DROP TABLE import_stage_chunk; DROP TABLE import_stage; ALTER TABLE import_dataset DROP COLUMN source_chunked; DROP TABLE analysis_note; DROP TABLE bank_allocation; DROP TABLE bank_match; DROP TABLE data_run; DROP TABLE import_entry; DROP TABLE import_dataset; DROP TABLE import_profile; PRAGMA user_version=2;").unwrap();
+    r.conn.execute_batch("DROP TABLE m4_compare_row; DROP TABLE m4_compare; DROP TABLE m4_record; DROP TABLE m4_binding; DROP TABLE m4_catalogue; DROP TABLE materiality_version; DROP TABLE entity_assessment; DROP TABLE import_source_chunk; DROP TABLE import_stage_chunk; DROP TABLE import_stage; ALTER TABLE import_dataset DROP COLUMN source_chunked; DROP TABLE analysis_note; DROP TABLE bank_allocation; DROP TABLE bank_match; DROP TABLE data_run; DROP TABLE import_entry; DROP TABLE import_dataset; DROP TABLE import_profile; PRAGMA user_version=2;").unwrap();
     drop(r);
     let r = Repository::open(
         &d.path().join("business.db"),
@@ -754,7 +754,7 @@ fn migration_v2_to_v3_preserves_client_and_documents() {
         r.conn
             .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
             .unwrap(),
-        7
+        8
     );
     assert_eq!(
         r.conn
@@ -932,7 +932,7 @@ fn analytics_exact_and_annotation() {
 fn migration_v3_to_v4_preserves_entries() {
     let (d, mut r) = setup();
     let (m, ds) = analysis_fixture(&mut r);
-    r.conn.execute_batch("DROP TABLE materiality_version; DROP TABLE entity_assessment; DROP TABLE import_source_chunk; DROP TABLE import_stage_chunk; DROP TABLE import_stage; ALTER TABLE import_dataset DROP COLUMN source_chunked; DROP TABLE analysis_note; DROP TABLE bank_allocation; DROP TABLE bank_match; DROP TABLE data_run; ALTER TABLE import_entry DROP COLUMN source_record; ALTER TABLE import_entry DROP COLUMN journal; ALTER TABLE import_entry DROP COLUMN sequence_ref; PRAGMA user_version=3;").unwrap();
+    r.conn.execute_batch("DROP TABLE m4_compare_row; DROP TABLE m4_compare; DROP TABLE m4_record; DROP TABLE m4_binding; DROP TABLE m4_catalogue; DROP TABLE materiality_version; DROP TABLE entity_assessment; DROP TABLE import_source_chunk; DROP TABLE import_stage_chunk; DROP TABLE import_stage; ALTER TABLE import_dataset DROP COLUMN source_chunked; DROP TABLE analysis_note; DROP TABLE bank_allocation; DROP TABLE bank_match; DROP TABLE data_run; ALTER TABLE import_entry DROP COLUMN source_record; ALTER TABLE import_entry DROP COLUMN journal; ALTER TABLE import_entry DROP COLUMN sequence_ref; PRAGMA user_version=3;").unwrap();
     drop(r);
     let mut r = Repository::open(
         &d.path().join("business.db"),
@@ -1820,7 +1820,7 @@ fn m39_migrate_v5_preserves_legacy_provenance_and_replay() {
         .unwrap();
     let id = run["id"].as_str().unwrap().to_string();
     // Recreate v5 schema and metadata on a synthetic copy; original rows/bytes unchanged.
-    r.conn.execute_batch("DROP TABLE materiality_version; DROP TABLE entity_assessment; DROP TRIGGER import_dataset_no_update; UPDATE import_dataset SET report_json=json_set(report_json,'$.ruleVersion','gl-native-v1'); CREATE TRIGGER import_dataset_no_update BEFORE UPDATE ON import_dataset BEGIN SELECT RAISE(ABORT,'DATASET_IMMUTABLE'); END; ALTER TABLE import_entry DROP COLUMN source_record; PRAGMA user_version=5;").unwrap();
+    r.conn.execute_batch("DROP TABLE m4_compare_row; DROP TABLE m4_compare; DROP TABLE m4_record; DROP TABLE m4_binding; DROP TABLE m4_catalogue; DROP TABLE materiality_version; DROP TABLE entity_assessment; DROP TRIGGER import_dataset_no_update; UPDATE import_dataset SET report_json=json_set(report_json,'$.ruleVersion','gl-native-v1'); CREATE TRIGGER import_dataset_no_update BEFORE UPDATE ON import_dataset BEGIN SELECT RAISE(ABORT,'DATASET_IMMUTABLE'); END; ALTER TABLE import_entry DROP COLUMN source_record; PRAGMA user_version=5;").unwrap();
     // Existing v2 analytics results have the same canonical grouping semantics.
     r.conn.execute_batch("DROP TRIGGER data_run_no_update; UPDATE data_run SET rule_version='m3-analysis-v2'; CREATE TRIGGER data_run_no_update BEFORE UPDATE ON data_run BEGIN SELECT RAISE(ABORT,'DATA_RUN_IMMUTABLE'); END;").unwrap();
     drop(r);
@@ -2006,7 +2006,7 @@ fn m4_v6_migration_preserves_import_and_draft_guard() {
     let before = r.import_original(&m, &ds).unwrap()["sha256"].clone();
     r.conn
         .execute_batch(
-            "DROP TABLE materiality_version; DROP TABLE entity_assessment; PRAGMA user_version=6;",
+            "DROP TABLE m4_compare_row; DROP TABLE m4_compare; DROP TABLE m4_record; DROP TABLE m4_binding; DROP TABLE m4_catalogue; DROP TABLE materiality_version; DROP TABLE entity_assessment; PRAGMA user_version=6;",
         )
         .unwrap();
     drop(r);
@@ -2035,4 +2035,166 @@ fn m4_v6_migration_preserves_import_and_draft_guard() {
             .unwrap_err(),
         "BUSINESS_MISSION_NOT_ACTIVE"
     );
+}
+
+#[test]
+fn m42_candidate_versions_controls_question_programme() {
+    use serde_json::{json, Value};
+    let (_d, mut r) = setup();
+    let m = active_import_mission(&mut r);
+    let c = r.snapshot().unwrap().clients[0].id.clone();
+    let doc = planning_document(&mut r, &c);
+    r.save_assessment(&m, 0, knowledge_input(&doc)).unwrap();
+    r.save_materiality(&m, 0, materiality_input(&doc, 1))
+        .unwrap();
+    let catalogue = r.methodology_catalogue(&m).unwrap();
+    assert_eq!(catalogue["data"]["manifest"]["counts"]["risks"], 255);
+    let hash = catalogue["sha256"].as_str().unwrap();
+    assert_eq!(
+        r.bind_methodology(&m, hash, "Test fictif", false)
+            .unwrap_err(),
+        "M4_CANDIDATE_ACK_REQUIRED"
+    );
+    assert!(r.bind_methodology(&m, "wrong", "Test", true).is_err());
+    r.bind_methodology(&m, hash, "Usage candidat de test uniquement", true)
+        .unwrap();
+    assert!(r.bind_methodology(&m, hash, "Test", true).is_err());
+    let change = |r: &mut Repository, v, x: Value| {
+        r.methodology_change(&m, v, serde_json::from_value(x).unwrap())
+    };
+    change(
+        &mut r,
+        0,
+        json!({"kind":"scope","cycleIds":["GOU"],"rationale":"Périmètre fictif"}),
+    )
+    .unwrap();
+    let risk = json!({"kind":"risk","entityId":null,"templateId":"STD-R-GOU-001","cycleId":"GOU","scope":"financial_statements","title":"Risque fictif","description":"Description test","assertionIds":[],"accounts":[],"datasetId":null,"likelihood":"medium","impact":"high","residual":"medium","significant":true,"state":"evaluated","rationale":"Décision fictive","evidenceIds":[doc]});
+    let rec = change(&mut r, 1, risk.clone()).unwrap();
+    let rid = rec["id"].as_str().unwrap();
+    assert!(change(&mut r, 1, risk.clone()).is_err());
+    assert!(change(&mut r, 2, risk.clone()).is_err());
+    let ctrl=change(&mut r,2,json!({"kind":"control","entityId":null,"templateId":"STD-C-GOU-001-A","title":"Contrôle fictif","riskIds":[rid],"owner":"Direction","frequency":"Annuel","design":"adequate","effectiveness":"not_tested","conclusion":"Observation fictive","evidenceIds":[doc]})).unwrap();
+    let cid = ctrl["id"].as_str().unwrap();
+    assert_eq!(r.methodology_detail(&m).unwrap()["pendingRiskIds"][0], rid);
+    let q = json!({"kind":"question","controlId":cid,"questionId":"STD-Q-GOU-001-A1","response":"Oui","comment":"Entretien fictif","evidenceIds":[doc]});
+    change(&mut r, 3, q).unwrap();
+    let mut updated = risk.clone();
+    updated["entityId"] = json!(rid);
+    change(&mut r, 4, updated.clone()).unwrap();
+    let actor = r.actor_id.clone();
+    let p = json!({"kind":"procedure","entityId":null,"templateId":"STD-P-GOU-001-CT","title":"Procédure fictive","riskIds":[rid],"assigneeId":actor,"objective":"Vérifier","method":"Inspection","rationale":"Motif fictif","state":"planned","datasetId":null,"runId":null});
+    let pr = change(&mut r, 5, p).unwrap();
+    assert_eq!(
+        r.methodology_detail(&m).unwrap()["uncoveredRiskIds"],
+        json!([])
+    );
+    change(&mut r, 6, updated).unwrap();
+    let detail = r.methodology_detail(&m).unwrap();
+    assert_eq!(detail["uncoveredRiskIds"][0], rid);
+    assert_eq!(
+        detail["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["id"] == pr["id"])
+            .unwrap()["stale"],
+        true
+    );
+    assert_eq!(
+        r.methodology_history(&m, "risk", rid, 8)
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+    assert!(r
+        .conn
+        .execute("UPDATE m4_record SET content_json='{}'", [])
+        .is_err());
+    assert!(r.methodology_detail("not-my-mission").is_err());
+}
+
+#[test]
+fn m43_exact_comparison_missing_distinct_from_zero() {
+    use serde_json::json;
+    let (_d, mut r) = setup();
+    let m = active_import_mission(&mut r);
+    let c = r.snapshot().unwrap().clients[0].id.clone();
+    let mut prior = mission(c, r.actor_id.clone());
+    prior.reference = "CAC-2025-01".into();
+    prior.period_start = "2025-01-01".into();
+    prior.period_end = "2025-12-31".into();
+    let p = r.create_mission(prior).unwrap();
+    r.decide(
+        &p,
+        DecisionInput {
+            independence: "clear".into(),
+            conflict: "clear".into(),
+            decision: "accept".into(),
+            rationale: "Fictif".into(),
+        },
+    )
+    .unwrap();
+    let add = |r: &mut Repository, m: &str, bytes: &[u8]| {
+        let report = r
+            .analyze_import(m, import_source("gl.csv", bytes), import_spec())
+            .unwrap();
+        r.commit_import(
+            m,
+            import_source("gl.csv", bytes),
+            import_spec(),
+            report["sha256"].as_str().unwrap(),
+            "Balance absente",
+        )
+        .unwrap()
+    };
+    let n = add(&mut r, &m, CSV_GL);
+    let old=add(&mut r,&p,b"Cabinet fictif\nExercice 2025\nCompte;Date;Libelle;Debit;Credit\n001;01/01/2025;Fictif;9007199254740992;\n702;01/01/2025;Fictif;;9007199254740992\n");
+    assert!(r.compare_movements(&m, &n, &m, &n, "Fictif").is_err());
+    assert_eq!(r.comparison_candidates(&m).unwrap()[0]["missionId"], p);
+    let res = r
+        .compare_movements(&m, &n, &p, &old, "Périmètre fictif")
+        .unwrap();
+    let run = res["id"].as_str().unwrap();
+    let page = r.comparison_page(&m, run, "", 2).unwrap();
+    assert_eq!(page["rows"][0]["netDelta"], "1");
+    assert_eq!(page["rows"][1]["presence"], "current_only");
+    assert_eq!(page["rows"][1]["priorNet"], json!(null));
+    assert_eq!(page["rows"][1]["netDelta"], json!(null));
+    let next = r.comparison_page(&m, run, "701", 2).unwrap();
+    assert_eq!(next["rows"][0]["presence"], "prior_only");
+    assert_eq!(next["rows"][0]["currentNet"], json!(null));
+    assert_eq!(r.comparison_list(&m).unwrap().as_array().unwrap().len(), 1);
+    assert!(r.comparison_page(&p, run, "", 2).is_err());
+}
+
+#[test]
+fn m42_v7_migration_preserves_materiality_and_import() {
+    let (d, mut r) = setup();
+    let (m, ds) = analysis_fixture(&mut r);
+    let c = r.snapshot().unwrap().clients[0].id.clone();
+    let doc = planning_document(&mut r, &c);
+    r.save_assessment(&m, 0, knowledge_input(&doc)).unwrap();
+    let detail = r
+        .save_materiality(&m, 0, materiality_input(&doc, 1))
+        .unwrap();
+    let original = r.import_original(&m, &ds).unwrap()["sha256"].clone();
+    r.conn.execute_batch("DROP TABLE m4_compare_row; DROP TABLE m4_compare; DROP TABLE m4_record; DROP TABLE m4_binding; DROP TABLE m4_catalogue; PRAGMA user_version=7;").unwrap();
+    drop(r);
+    let mut r = Repository::open(
+        &d.path().join("business.db"),
+        &derive_key(&[7; 32]),
+        &profile(),
+    )
+    .unwrap();
+    assert_eq!(r.planning_detail(&m).unwrap(), detail);
+    assert_eq!(r.import_original(&m, &ds).unwrap()["sha256"], original);
+    assert_eq!(
+        r.conn
+            .query_row("PRAGMA user_version", [], |q| q.get::<_, i64>(0))
+            .unwrap(),
+        8
+    );
+    assert_eq!(r.methodology_detail(&m).unwrap()["revision"], 0);
 }

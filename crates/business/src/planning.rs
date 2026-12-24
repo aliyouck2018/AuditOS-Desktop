@@ -84,7 +84,7 @@ pub(crate) fn calculate(input: &MaterialityInput) -> Result<(i128, i128, i128)> 
     Ok((global, performance, trivial))
 }
 impl Repository {
-    fn planning_scope(&self, mission: &str, mutate: bool) -> Result<(String, String)> {
+    pub(super) fn planning_scope(&self, mission: &str, mutate: bool) -> Result<(String, String)> {
         self.member(mission)?;
         if mutate {
             self.write()?;
@@ -104,7 +104,7 @@ impl Repository {
         Ok((currency, client))
     }
     // All references must be immutable documents belonging to THIS mission's client.
-    fn planning_evidence(
+    pub(super) fn planning_evidence(
         &self,
         client: &str,
         ids: &[String],
@@ -126,7 +126,7 @@ impl Repository {
         }
         Ok(out)
     }
-    fn planning_version(&self, mission: &str, table: &str) -> Result<i64> {
+    pub(super) fn planning_version(&self, mission: &str, table: &str) -> Result<i64> {
         let query=match table {
             "entity_assessment"=>"SELECT COALESCE(MAX(version),0) FROM entity_assessment WHERE firm_id=? AND mission_id=?",
             "materiality_version"=>"SELECT COALESCE(MAX(version),0) FROM materiality_version WHERE firm_id=? AND mission_id=?",

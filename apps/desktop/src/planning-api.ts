@@ -1,4 +1,4 @@
-// M4.1 typed contract. UI connection pending approval of wireframes.
+// M4.1 native planning contract.
 // The native repository validates all inputs and calculates thresholds.
 import {business} from './business-api';
 export interface PlanningEvidence {id:string;fileName:string;sha256:string;version:number}
@@ -24,5 +24,6 @@ export interface PlanningDetail {
 export type PlanningRequest=
  {action:'planning_detail';missionId:string}|
  {action:'save_assessment';missionId:string;expectedVersion:number;input:AssessmentInput}|
+ {action:'preview_materiality';missionId:string;input:MaterialityInput}|
  {action:'save_materiality';missionId:string;expectedVersion:number;input:MaterialityInput};
 export const planning=(request:PlanningRequest)=>business<PlanningDetail>(request);
