@@ -17,12 +17,19 @@ type ClientInput=Pick<Client,'code'|'name'|'identifier'|'jurisdiction'|'sector'|
 type MissionInput=Pick<Mission,'clientId'|'reference'|'missionType'|'mandate'|'periodStart'|'periodEnd'|'currency'|'pack'|'dueDate'|'leadActorId'>&{memberIds:string[]};
 type DecisionInput=Pick<Decision,'independence'|'conflict'|'decision'|'rationale'>;
 type TaskInput=Pick<Task,'title'|'dueDate'|'assigneeId'|'estimatedMinutes'>;
+export interface LetterInput{templateId:string;letterDate:string;recipient:string;details:string}
+export interface LetterTemplate{id:string;title:string;version:string}
+export interface LetterDraft{templateId:string;templateVersion:string;title:string;decisionVersion:number;paragraphs:string[]}
+export interface LetterRecord{id:string;templateId:string;templateVersion:string;title:string;version:number;decisionVersion:number;createdAt:string;pdfSha256:string;docxSha256:string}
 export type BusinessRequest=ImportRequest|PlanningRequest|MethodologyRequest|
  {action:'snapshot'}|{action:'add_client';input:ClientInput}|{action:'permanent_history';clientId:string}|
  {action:'add_permanent_version';clientId:string;notes:string}|{action:'reuse_permanent_version';clientId:string;version:number}|
  {action:'documents';clientId:string}|{action:'add_document';clientId:string;input:{fileName:string;contentBase64:string;seriesId:string|null}}|
  {action:'document_content';clientId:string;documentId:string}|{action:'add_actor';name:string;role:string}|{action:'set_actor_active';actorId:string;active:boolean}|
  {action:'create_mission';input:MissionInput}|{action:'mission_detail';missionId:string}|{action:'decide';missionId:string;input:DecisionInput}|
+ {action:'letter_templates';missionId:string}|{action:'list_letters';missionId:string}|
+ {action:'preview_letter'|'generate_letter';missionId:string;input:LetterInput}|
+ {action:'letter_content';missionId:string;letterId:string;format:'pdf'|'docx'}|
  {action:'add_task';missionId:string;input:TaskInput}|{action:'complete_task';missionId:string;taskId:string}|{action:'events'};
 export async function business<T>(request:BusinessRequest):Promise<T>{
  const invoke=window.__TAURI__?.core?.invoke;
@@ -30,6 +37,14 @@ export async function business<T>(request:BusinessRequest):Promise<T>{
  return invoke<T>('business_dispatch',{request});
 }
 const errors:Record<string,string>={
+ LETTER_DECISION_REQUIRED:'Enregistrez d’abord la décision de mission.',
+ LETTER_TEMPLATE_STATE:'Modèle incompatible avec la décision ou le type de mission.',
+ LETTER_TEMPLATE_INVALID:'Modèle de lettre inconnu.',
+ LETTER_UNSUPPORTED_CHARACTER:'Un caractère ne peut pas être représenté dans le PDF actuel. Corrigez-le explicitement avant de générer.',
+ LETTER_LIMIT:'Limite de 100 projets par mission atteinte.',
+ LETTER_INTEGRITY:'Empreinte ou contenu incorrect. Aucun téléchargement effectué.',
+ LETTER_RENDER_FAILED:'Impossible de générer les deux formats. Aucun projet enregistré.',
+ LETTER_FORMAT_INVALID:'Format inconnu.',
  BUSINESS_DATABASE_MISSING:'La base métier attendue est introuvable. Aucune recréation. Fermez AuditOS et restaurez la sauvegarde correspondante.',
  BUSINESS_BINDING_MISMATCH:'La base ne correspond pas au profil protégé. Aucune réinitialisation.',
  BUSINESS_INITIALIZATION_INTERRUPTED:'Initialisation interrompue. Fichiers conservés ; contactez le support.', 

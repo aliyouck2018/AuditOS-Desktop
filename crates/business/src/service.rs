@@ -56,6 +56,25 @@ pub enum Request {
         mission_id: String,
         input: DecisionInput,
     },
+    LetterTemplates {
+        mission_id: String,
+    },
+    PreviewLetter {
+        mission_id: String,
+        input: LetterInput,
+    },
+    GenerateLetter {
+        mission_id: String,
+        input: LetterInput,
+    },
+    ListLetters {
+        mission_id: String,
+    },
+    LetterContent {
+        mission_id: String,
+        letter_id: String,
+        format: String,
+    },
     AddTask {
         mission_id: String,
         input: TaskInput,
@@ -478,6 +497,15 @@ impl LocalService {
                 serde_json::json!({"members":r.members(&mission_id)?,"decision":r.decision(&mission_id)?,"tasks":r.tasks(&mission_id)?}),
             ),
             Request::Decide { mission_id, input } => val(r.decide(&mission_id, input)?),
+            Request::LetterTemplates { mission_id } => r.letter_templates(&mission_id),
+            Request::PreviewLetter { mission_id, input } => r.preview_letter(&mission_id, &input),
+            Request::GenerateLetter { mission_id, input } => r.generate_letter(&mission_id, &input),
+            Request::ListLetters { mission_id } => r.list_letters(&mission_id),
+            Request::LetterContent {
+                mission_id,
+                letter_id,
+                format,
+            } => val(r.letter_content(&mission_id, &letter_id, &format)?),
             Request::AddTask { mission_id, input } => val(r.add_task(&mission_id, input)?),
             Request::CompleteTask {
                 mission_id,

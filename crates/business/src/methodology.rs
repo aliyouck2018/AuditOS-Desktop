@@ -272,6 +272,10 @@ impl Repository {
             return Err("M4_CATALOGUE_INTEGRITY".into());
         }
         db(tx.execute("INSERT INTO m4_binding(firm_id,mission_id,pack_id,pack_version,sha256,rationale,created_by) VALUES(?,?,'STD',?,?,?,?)",params![self.firm_id,mission,VERSION,HASH,reason,self.actor_id]))?;
+        db(tx.execute(
+            "UPDATE mission SET pack_version=?,methodology_version=? WHERE firm_id=? AND id=?",
+            params![VERSION, VERSION, self.firm_id, mission],
+        ))?;
         Self::event(
             &tx,
             &self.firm_id,

@@ -312,7 +312,7 @@ fn migration_from_real_v1_preserves_rows() {
     let (d, r) = setup();
     let file = d.path().join("business.db");
     // Remove only v2 objects within a temporary fixture to recreate a v1 schema.
-    r.conn.execute_batch("DROP TABLE m4_compare_row; DROP TABLE m4_compare; DROP TABLE m4_record; DROP TABLE m4_binding; DROP TABLE m4_catalogue; DROP TABLE materiality_version; DROP TABLE entity_assessment; DROP TABLE import_source_chunk; DROP TABLE import_stage_chunk; DROP TABLE import_stage; ALTER TABLE import_dataset DROP COLUMN source_chunked; DROP TABLE analysis_note; DROP TABLE bank_allocation; DROP TABLE bank_match; DROP TABLE data_run; DROP TABLE import_entry; DROP TABLE import_dataset; DROP TABLE import_profile; DROP TRIGGER permanent_document_no_update; DROP TRIGGER permanent_document_no_delete; DROP TABLE permanent_document; DROP TRIGGER permanent_note_no_update; DROP TRIGGER permanent_note_no_delete; PRAGMA user_version=1;").unwrap();
+    r.conn.execute_batch("DROP TABLE mission_letter; DROP TABLE m4_compare_row; DROP TABLE m4_compare; DROP TABLE m4_record; DROP TABLE m4_binding; DROP TABLE m4_catalogue; DROP TABLE materiality_version; DROP TABLE entity_assessment; DROP TABLE import_source_chunk; DROP TABLE import_stage_chunk; DROP TABLE import_stage; ALTER TABLE import_dataset DROP COLUMN source_chunked; DROP TABLE analysis_note; DROP TABLE bank_allocation; DROP TABLE bank_match; DROP TABLE data_run; DROP TABLE import_entry; DROP TABLE import_dataset; DROP TABLE import_profile; DROP TRIGGER permanent_document_no_update; DROP TRIGGER permanent_document_no_delete; DROP TABLE permanent_document; DROP TRIGGER permanent_note_no_update; DROP TRIGGER permanent_note_no_delete; PRAGMA user_version=1;").unwrap();
     drop(r);
     // Write encrypted legacy rows directly, as the prior version did.
     let conn = Connection::open(&file).unwrap();
@@ -337,7 +337,7 @@ fn migration_from_real_v1_preserves_rows() {
         r.conn
             .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
             .unwrap(),
-        8
+        9
     );
     assert_eq!(r.add_permanent_version("legacy", "Notes V2").unwrap(), 2);
 }
@@ -741,7 +741,7 @@ fn import_xlsx_sheet_and_raw_exact_values() {
 fn migration_v2_to_v3_preserves_client_and_documents() {
     let (d, mut r) = setup();
     let c = r.add_client(client()).unwrap();
-    r.conn.execute_batch("DROP TABLE m4_compare_row; DROP TABLE m4_compare; DROP TABLE m4_record; DROP TABLE m4_binding; DROP TABLE m4_catalogue; DROP TABLE materiality_version; DROP TABLE entity_assessment; DROP TABLE import_source_chunk; DROP TABLE import_stage_chunk; DROP TABLE import_stage; ALTER TABLE import_dataset DROP COLUMN source_chunked; DROP TABLE analysis_note; DROP TABLE bank_allocation; DROP TABLE bank_match; DROP TABLE data_run; DROP TABLE import_entry; DROP TABLE import_dataset; DROP TABLE import_profile; PRAGMA user_version=2;").unwrap();
+    r.conn.execute_batch("DROP TABLE mission_letter; DROP TABLE m4_compare_row; DROP TABLE m4_compare; DROP TABLE m4_record; DROP TABLE m4_binding; DROP TABLE m4_catalogue; DROP TABLE materiality_version; DROP TABLE entity_assessment; DROP TABLE import_source_chunk; DROP TABLE import_stage_chunk; DROP TABLE import_stage; ALTER TABLE import_dataset DROP COLUMN source_chunked; DROP TABLE analysis_note; DROP TABLE bank_allocation; DROP TABLE bank_match; DROP TABLE data_run; DROP TABLE import_entry; DROP TABLE import_dataset; DROP TABLE import_profile; PRAGMA user_version=2;").unwrap();
     drop(r);
     let r = Repository::open(
         &d.path().join("business.db"),
@@ -754,7 +754,7 @@ fn migration_v2_to_v3_preserves_client_and_documents() {
         r.conn
             .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
             .unwrap(),
-        8
+        9
     );
     assert_eq!(
         r.conn
@@ -932,7 +932,7 @@ fn analytics_exact_and_annotation() {
 fn migration_v3_to_v4_preserves_entries() {
     let (d, mut r) = setup();
     let (m, ds) = analysis_fixture(&mut r);
-    r.conn.execute_batch("DROP TABLE m4_compare_row; DROP TABLE m4_compare; DROP TABLE m4_record; DROP TABLE m4_binding; DROP TABLE m4_catalogue; DROP TABLE materiality_version; DROP TABLE entity_assessment; DROP TABLE import_source_chunk; DROP TABLE import_stage_chunk; DROP TABLE import_stage; ALTER TABLE import_dataset DROP COLUMN source_chunked; DROP TABLE analysis_note; DROP TABLE bank_allocation; DROP TABLE bank_match; DROP TABLE data_run; ALTER TABLE import_entry DROP COLUMN source_record; ALTER TABLE import_entry DROP COLUMN journal; ALTER TABLE import_entry DROP COLUMN sequence_ref; PRAGMA user_version=3;").unwrap();
+    r.conn.execute_batch("DROP TABLE mission_letter; DROP TABLE m4_compare_row; DROP TABLE m4_compare; DROP TABLE m4_record; DROP TABLE m4_binding; DROP TABLE m4_catalogue; DROP TABLE materiality_version; DROP TABLE entity_assessment; DROP TABLE import_source_chunk; DROP TABLE import_stage_chunk; DROP TABLE import_stage; ALTER TABLE import_dataset DROP COLUMN source_chunked; DROP TABLE analysis_note; DROP TABLE bank_allocation; DROP TABLE bank_match; DROP TABLE data_run; ALTER TABLE import_entry DROP COLUMN source_record; ALTER TABLE import_entry DROP COLUMN journal; ALTER TABLE import_entry DROP COLUMN sequence_ref; PRAGMA user_version=3;").unwrap();
     drop(r);
     let mut r = Repository::open(
         &d.path().join("business.db"),
@@ -1820,7 +1820,7 @@ fn m39_migrate_v5_preserves_legacy_provenance_and_replay() {
         .unwrap();
     let id = run["id"].as_str().unwrap().to_string();
     // Recreate v5 schema and metadata on a synthetic copy; original rows/bytes unchanged.
-    r.conn.execute_batch("DROP TABLE m4_compare_row; DROP TABLE m4_compare; DROP TABLE m4_record; DROP TABLE m4_binding; DROP TABLE m4_catalogue; DROP TABLE materiality_version; DROP TABLE entity_assessment; DROP TRIGGER import_dataset_no_update; UPDATE import_dataset SET report_json=json_set(report_json,'$.ruleVersion','gl-native-v1'); CREATE TRIGGER import_dataset_no_update BEFORE UPDATE ON import_dataset BEGIN SELECT RAISE(ABORT,'DATASET_IMMUTABLE'); END; ALTER TABLE import_entry DROP COLUMN source_record; PRAGMA user_version=5;").unwrap();
+    r.conn.execute_batch("DROP TABLE mission_letter; DROP TABLE m4_compare_row; DROP TABLE m4_compare; DROP TABLE m4_record; DROP TABLE m4_binding; DROP TABLE m4_catalogue; DROP TABLE materiality_version; DROP TABLE entity_assessment; DROP TRIGGER import_dataset_no_update; UPDATE import_dataset SET report_json=json_set(report_json,'$.ruleVersion','gl-native-v1'); CREATE TRIGGER import_dataset_no_update BEFORE UPDATE ON import_dataset BEGIN SELECT RAISE(ABORT,'DATASET_IMMUTABLE'); END; ALTER TABLE import_entry DROP COLUMN source_record; PRAGMA user_version=5;").unwrap();
     // Existing v2 analytics results have the same canonical grouping semantics.
     r.conn.execute_batch("DROP TRIGGER data_run_no_update; UPDATE data_run SET rule_version='m3-analysis-v2'; CREATE TRIGGER data_run_no_update BEFORE UPDATE ON data_run BEGIN SELECT RAISE(ABORT,'DATA_RUN_IMMUTABLE'); END;").unwrap();
     drop(r);
@@ -2006,7 +2006,7 @@ fn m4_v6_migration_preserves_import_and_draft_guard() {
     let before = r.import_original(&m, &ds).unwrap()["sha256"].clone();
     r.conn
         .execute_batch(
-            "DROP TABLE m4_compare_row; DROP TABLE m4_compare; DROP TABLE m4_record; DROP TABLE m4_binding; DROP TABLE m4_catalogue; DROP TABLE materiality_version; DROP TABLE entity_assessment; PRAGMA user_version=6;",
+            "DROP TABLE mission_letter; DROP TABLE m4_compare_row; DROP TABLE m4_compare; DROP TABLE m4_record; DROP TABLE m4_binding; DROP TABLE m4_catalogue; DROP TABLE materiality_version; DROP TABLE entity_assessment; PRAGMA user_version=6;",
         )
         .unwrap();
     drop(r);
@@ -2180,7 +2180,7 @@ fn m42_v7_migration_preserves_materiality_and_import() {
         .save_materiality(&m, 0, materiality_input(&doc, 1))
         .unwrap();
     let original = r.import_original(&m, &ds).unwrap()["sha256"].clone();
-    r.conn.execute_batch("DROP TABLE m4_compare_row; DROP TABLE m4_compare; DROP TABLE m4_record; DROP TABLE m4_binding; DROP TABLE m4_catalogue; PRAGMA user_version=7;").unwrap();
+    r.conn.execute_batch("DROP TABLE mission_letter; DROP TABLE m4_compare_row; DROP TABLE m4_compare; DROP TABLE m4_record; DROP TABLE m4_binding; DROP TABLE m4_catalogue; PRAGMA user_version=7;").unwrap();
     drop(r);
     let mut r = Repository::open(
         &d.path().join("business.db"),
@@ -2194,7 +2194,309 @@ fn m42_v7_migration_preserves_materiality_and_import() {
         r.conn
             .query_row("PRAGMA user_version", [], |q| q.get::<_, i64>(0))
             .unwrap(),
-        8
+        9
     );
     assert_eq!(r.methodology_detail(&m).unwrap()["revision"], 0);
+}
+
+#[test]
+fn m44_comparison_excludes_overlap_and_touching_days() {
+    let (_d, mut r) = setup();
+    let c = r.add_client(client()).unwrap();
+    let actor = r.actor_id.clone();
+    let mut create = |reference: &str, start: &str, end: &str| {
+        let mut i = mission(c.clone(), actor.clone());
+        i.reference = reference.into();
+        i.period_start = start.into();
+        i.period_end = end.into();
+        i.due_date = "2028-01-01".into();
+        let m = r.create_mission(i).unwrap();
+        r.decide(
+            &m,
+            DecisionInput {
+                independence: "clear".into(),
+                conflict: "clear".into(),
+                decision: "accept".into(),
+                rationale: "Fictif".into(),
+            },
+        )
+        .unwrap();
+        m
+    };
+    let n = create("LONG-N", "2026-01-01", "2027-03-31");
+    let p = create("LONG-P", "2025-01-01", "2026-03-31");
+    let t = create("TOUCH-N", "2026-01-01", "2027-01-01");
+    let tp = create("TOUCH-P", "2025-01-01", "2026-01-01");
+    let ok = create("NORMAL-N", "2026-01-01", "2026-12-31");
+    let op = create("NORMAL-P", "2025-01-01", "2025-12-31");
+    for (a, b) in [(&n, &p), (&t, &tp)] {
+        assert!(!r
+            .comparison_candidates(a)
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["missionId"] == *b));
+        assert_eq!(
+            r.compare_movements(a, "no-dataset", b, "no-dataset", "Fictif")
+                .unwrap_err(),
+            "M4_COMPARE_SCOPE"
+        );
+    }
+    assert!(r
+        .comparison_candidates(&ok)
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|v| v["missionId"] == op));
+}
+
+#[test]
+fn m44_comparison_progress_is_exact_across_chunks_and_periods() {
+    use std::sync::Arc;
+    let (_d, mut r) = setup();
+    let m = active_import_mission(&mut r);
+    let c = r.snapshot().unwrap().clients[0].id.clone();
+    let mut p = mission(c, r.actor_id.clone());
+    p.reference = "PRIOR".into();
+    p.period_start = "2025-01-01".into();
+    p.period_end = "2025-12-31".into();
+    let p = r.create_mission(p).unwrap();
+    r.decide(
+        &p,
+        DecisionInput {
+            independence: "clear".into(),
+            conflict: "clear".into(),
+            decision: "accept".into(),
+            rationale: "Fictif".into(),
+        },
+    )
+    .unwrap();
+    let add = |r: &mut Repository, m: &str, y: u32, count: usize| {
+        let mut csv = "Cabinet fictif\nExercice\nCompte;Date;Libelle;Debit;Credit\n".to_string();
+        for i in 0..count / 2 {
+            csv.push_str(&format!(
+                "001;01/01/{y};Débit {i};1;\n701;01/01/{y};Crédit {i};;1\n"
+            ));
+        }
+        let src = || import_source("gl.csv", csv.as_bytes());
+        let report = r.analyze_import(m, src(), import_spec()).unwrap();
+        r.commit_import(
+            m,
+            src(),
+            import_spec(),
+            report["sha256"].as_str().unwrap(),
+            "Balance absente",
+        )
+        .unwrap()
+    };
+    let n = add(&mut r, &m, 2026, 8200);
+    let old = add(&mut r, &p, 2025, 4100);
+    let job = Arc::new(JobControl::new());
+    with_job(job.clone(), || {
+        r.compare_movements(&m, &n, &p, &old, "Fictif")
+    })
+    .unwrap();
+    assert_eq!(job.status()["processed"], 12300);
+}
+
+#[test]
+fn m44_binding_versions_match_in_snapshot_and_after_reopen() {
+    let (d, mut r) = setup();
+    let m = active_import_mission(&mut r);
+    assert_eq!(
+        r.snapshot().unwrap().missions[0].methodology_version,
+        "non épinglé"
+    );
+    let catalog = r.methodology_catalogue(&m).unwrap();
+    r.bind_methodology(&m, catalog["sha256"].as_str().unwrap(), "Fictif", true)
+        .unwrap();
+    let expected = catalog["data"]["manifest"]["pack_version"]
+        .as_str()
+        .unwrap();
+    let check = |r: &Repository| {
+        let snap = r.snapshot().unwrap();
+        assert_eq!(snap.missions[0].methodology_version, expected);
+        assert_eq!(snap.missions[0].pack_version, expected);
+        assert_eq!(
+            r.methodology_detail(&m).unwrap()["binding"]["version"],
+            expected
+        );
+        let stored: (String, String) = r
+            .conn
+            .query_row(
+                "SELECT pack_version,methodology_version FROM mission WHERE id=?",
+                [&m],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(stored, (expected.into(), expected.into()));
+    };
+    check(&r);
+    drop(r);
+    let r = Repository::open(
+        &d.path().join("business.db"),
+        &derive_key(&[7; 32]),
+        &profile(),
+    )
+    .unwrap();
+    check(&r);
+}
+
+#[test]
+fn m21_projects_are_scoped_versioned_and_both_formats_reopen() {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use std::io::Read;
+    let (d, mut r) = setup();
+    let m = active_import_mission(&mut r);
+    let c = r.snapshot().unwrap().clients[0].id.clone();
+    let mut refused = mission(c.clone(), r.actor_id.clone());
+    refused.reference = "REFUS".into();
+    refused.mandate = "M-2".into();
+    let refused = r.create_mission(refused).unwrap();
+    let input = LetterInput {
+        template_id: "acceptance".into(),
+        letter_date: "2026-12-24".into(),
+        recipient: "Direction & associés <test>".into(),
+        details: "Honoraires à convenir. Échéance à confirmer.".into(),
+    };
+    assert_eq!(
+        r.preview_letter(&refused, &input).unwrap_err(),
+        "LETTER_DECISION_REQUIRED"
+    );
+    r.decide(
+        &refused,
+        DecisionInput {
+            independence: "issue".into(),
+            conflict: "clear".into(),
+            decision: "decline".into(),
+            rationale: "Confidentiel INTERNE".into(),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        r.generate_letter(&refused, &input).unwrap_err(),
+        "LETTER_TEMPLATE_STATE"
+    );
+    let refusal = LetterInput {
+        template_id: "decline".into(),
+        ..input.clone()
+    };
+    let preview = r.preview_letter(&refused, &refusal).unwrap();
+    assert!(!preview.to_string().contains("Confidentiel INTERNE"));
+    assert!(r.generate_letter(&refused, &refusal).is_ok());
+    assert!(!r
+        .letter_templates(&m)
+        .unwrap()
+        .to_string()
+        .contains("engagement_contractual"));
+    assert!(r
+        .generate_letter(
+            &m,
+            &LetterInput {
+                template_id: "engagement_contractual".into(),
+                ..input.clone()
+            }
+        )
+        .is_err());
+    assert!(r
+        .generate_letter(
+            &m,
+            &LetterInput {
+                recipient: "🧪".into(),
+                ..input.clone()
+            }
+        )
+        .is_err());
+    assert!(r.list_letters(&m).unwrap().as_array().unwrap().is_empty());
+    let first = r.generate_letter(&m, &input).unwrap();
+    let id = first["id"].as_str().unwrap().to_string();
+    assert_eq!(first["version"], 1);
+    assert_eq!(r.generate_letter(&m, &input).unwrap()["version"], 2);
+    let pdf = r.letter_content(&m, &id, "pdf").unwrap();
+    let docx = r.letter_content(&m, &id, "docx").unwrap();
+    let pdf_bytes = STANDARD.decode(&pdf.content_base64).unwrap();
+    assert!(pdf_bytes.starts_with(b"%PDF-1.4"));
+    assert!(pdf_bytes.ends_with(b"%%EOF\n"));
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(
+        STANDARD.decode(&docx.content_base64).unwrap(),
+    ))
+    .unwrap();
+    let mut xml = String::new();
+    zip.by_name("word/document.xml")
+        .unwrap()
+        .read_to_string(&mut xml)
+        .unwrap();
+    assert!(xml.contains("Direction &amp; associés &lt;test&gt;"));
+    assert!(xml.contains("PROJET NON SIGNÉ"));
+    assert!(!xml.contains("Tests fictifs"));
+    roxmltree::Document::parse(&xml).unwrap();
+    assert!(r.letter_content(&refused, &id, "pdf").is_err());
+    assert!(r.letter_content(&m, &id, "html").is_err());
+    assert!(r
+        .conn
+        .execute("UPDATE mission_letter SET version=7 WHERE id=?", [&id])
+        .is_err());
+    assert!(r
+        .events()
+        .unwrap()
+        .iter()
+        .any(|e| e.action == "mission_letter_generated" && e.target_id == id));
+    drop(r);
+    let r = Repository::open(
+        &d.path().join("business.db"),
+        &derive_key(&[7; 32]),
+        &profile(),
+    )
+    .unwrap();
+    assert_eq!(r.list_letters(&m).unwrap().as_array().unwrap().len(), 2);
+    assert_eq!(r.letter_content(&m, &id, "pdf").unwrap().sha256, pdf.sha256);
+    assert_eq!(
+        r.letter_content(&m, &id, "docx").unwrap().sha256,
+        docx.sha256
+    );
+}
+
+#[test]
+fn m21_v8_migration_preserves_existing_decision() {
+    let (d, mut r) = setup();
+    let m = active_import_mission(&mut r);
+    let cat = r.methodology_catalogue(&m).unwrap();
+    r.bind_methodology(&m, cat["sha256"].as_str().unwrap(), "Test", true)
+        .unwrap();
+    r.conn.execute_batch("DROP TABLE mission_letter; UPDATE mission SET pack_version='0.1.0-draft',methodology_version='0.1.0-draft'; PRAGMA user_version=8;").unwrap();
+    drop(r);
+    let mut r = Repository::open(
+        &d.path().join("business.db"),
+        &derive_key(&[7; 32]),
+        &profile(),
+    )
+    .unwrap();
+    assert_eq!(r.decision(&m).unwrap().unwrap().decision, "accept");
+    let snap = r.snapshot().unwrap();
+    assert_eq!(
+        snap.missions[0].methodology_version,
+        cat["data"]["manifest"]["pack_version"].as_str().unwrap()
+    );
+    let stored: String = r
+        .conn
+        .query_row(
+            "SELECT methodology_version FROM mission WHERE id=?",
+            [&m],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored, snap.missions[0].methodology_version);
+    assert!(r
+        .generate_letter(
+            &m,
+            &LetterInput {
+                template_id: "acceptance".into(),
+                letter_date: "2026-12-24".into(),
+                recipient: "Direction fictive".into(),
+                details: "".into()
+            }
+        )
+        .is_ok());
 }

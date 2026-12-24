@@ -2,7 +2,7 @@
 use super::*;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
-const RULE: &str = "m4-movement-comparison-v1";
+const RULE: &str = "m4-movement-comparison-v2";
 const MAX_ACCOUNTS: usize = 100_000;
 #[derive(Clone)]
 struct Period {
@@ -17,6 +17,24 @@ fn prior_date(current: &str, prior: &str) -> bool {
     }
     let (a, b) = (current[..4].parse::<i32>(), prior[..4].parse::<i32>());
     matches!((a,b),(Ok(a),Ok(b)) if a==b+1) && current[4..] == prior[4..]
+}
+// Both boundaries must be shifted by one year and periods must be disjoint.
+fn comparable_period(current: &Period, prior_start: &str, prior_end: &str) -> bool {
+    prior_date(&current.start, prior_start)
+        && prior_date(&current.end, prior_end)
+        && prior_end < current.start.as_str()
+}
+fn flag_legacy_overlap(mut meta: Value) -> Value {
+    if let (Some(start), Some(end)) = (
+        meta["currentPeriod"][0].as_str(),
+        meta["priorPeriod"][1].as_str(),
+    ) {
+        if end >= start {
+            meta["invalidLegacyScope"] = json!(true);
+            meta["notice"]=json!("Comparatif historique invalide : exercices chevauchants. Ne pas utiliser ; relancer sur deux exercices distincts.");
+        }
+    }
+    meta
 }
 fn pct(delta: i128, prior: i128) -> Option<String> {
     if prior == 0 {
@@ -58,9 +76,10 @@ impl Repository {
             }
             n += 1;
             if n % 4096 == 0 {
-                crate::jobs::checkpoint(n)?;
+                crate::jobs::checkpoint(4096)?;
             }
         }
+        crate::jobs::checkpoint(n % 4096)?;
         Ok(out)
     }
     pub fn comparison_candidates(&self, mission: &str) -> Result<Value> {
@@ -80,7 +99,7 @@ impl Repository {
         let mut out = vec![];
         for row in rows {
             let (id, reference, start, end) = db(row)?;
-            if prior_date(&p.start, &start) && prior_date(&p.end, &end) {
+            if comparable_period(&p, &start, &end) {
                 out.push(json!({"missionId":id,"reference":reference,"periodStart":start,"periodEnd":end,"datasets":self.import_datasets(&id)?}))
             }
         }
@@ -100,8 +119,7 @@ impl Repository {
         if mission == prior
             || p.client != q.client
             || p.currency != q.currency
-            || !prior_date(&p.start, &q.start)
-            || !prior_date(&p.end, &q.end)
+            || !comparable_period(&p, &q.start, &q.end)
         {
             return Err("M4_COMPARE_SCOPE".into());
         }
@@ -150,7 +168,8 @@ impl Repository {
                 "presence":if n.is_none(){"prior_only"}else if o.is_none(){"current_only"}else{"both"}});
                 db(st.execute(params![self.firm_id, mission, run, k, result.to_string()]))?;
                 if i % 4096 == 0 {
-                    crate::jobs::checkpoint(i as u64)?;
+                    // Check cancellation; account output is not a source row.
+                    crate::jobs::checkpoint(0)?;
                 }
             }
         }
@@ -173,7 +192,7 @@ impl Repository {
         let mut out = vec![];
         for row in rows {
             let r: Value = serde_json::from_str(&db(row)?).map_err(|_| "M4_DATA_INTEGRITY")?;
-            out.push(r)
+            out.push(flag_legacy_overlap(r))
         }
         Ok(json!(out))
     }
@@ -208,7 +227,7 @@ impl Repository {
         }
         let meta: Value = serde_json::from_str(&meta).map_err(|_| "M4_DATA_INTEGRITY")?;
         Ok(
-            json!({"metadata":meta,"rows":out,"nextAfter":out.last().and_then(|r|r["account"].as_str())}),
+            json!({"metadata":flag_legacy_overlap(meta),"rows":out,"nextAfter":out.last().and_then(|r|r["account"].as_str())}),
         )
     }
 }

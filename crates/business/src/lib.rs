@@ -5,16 +5,18 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 use uuid::Uuid;
 use zeroize::Zeroizing;
+mod comparison;
 mod documents;
 mod imports;
 mod jobs;
-mod planning;
+mod letters;
 mod methodology;
-mod comparison;
-pub use methodology::MethodChange;
+mod planning;
 pub use documents::{Document, DocumentContent, DocumentInput, PermanentVersion};
 pub use imports::{AnalyticsSpec, ImportFormat, ImportSource, ImportSpec, ReferenceSpec};
 pub use jobs::{with_job, JobControl};
+pub use letters::LetterInput;
+pub use methodology::MethodChange;
 pub use planning::{AssessmentInput, MaterialityInput};
 mod service;
 pub use service::{LocalService, Request};
@@ -317,7 +319,8 @@ impl Repository {
             db(tx.execute_batch(include_str!("../migrations/006_csv_provenance.sql")))?;
             db(tx.execute_batch(include_str!("../migrations/007_planning.sql")))?;
             db(tx.execute_batch(include_str!("../migrations/008_methodology.sql")))?;
-            db(tx.execute_batch("PRAGMA user_version=8;"))?;
+            db(tx.execute_batch(include_str!("../migrations/009_letters.sql")))?;
+            db(tx.execute_batch("PRAGMA user_version=9;"))?;
             db(tx.commit())?;
         } else if version != 1
             && version != 2
@@ -327,6 +330,7 @@ impl Repository {
             && version != 6
             && version != 7
             && version != 8
+            && version != 9
         {
             return Err("BUSINESS_SCHEMA_UNSUPPORTED".into());
         }
@@ -338,7 +342,7 @@ impl Repository {
         if expected.is_some_and(|id| id != firm_id) {
             return Err("BUSINESS_BINDING_MISMATCH".into());
         }
-        if (1..=7).contains(&version) {
+        if (1..=8).contains(&version) {
             let tx = db(conn.transaction())?;
             if version == 1 {
                 db(tx.execute_batch(include_str!("../migrations/002_documents.sql")))?;
@@ -358,8 +362,11 @@ impl Repository {
             if version < 7 {
                 db(tx.execute_batch(include_str!("../migrations/007_planning.sql")))?;
             }
-            db(tx.execute_batch(include_str!("../migrations/008_methodology.sql")))?;
-            db(tx.execute_batch("PRAGMA user_version=8;"))?;
+            if version < 8 {
+                db(tx.execute_batch(include_str!("../migrations/008_methodology.sql")))?;
+            }
+            db(tx.execute_batch(include_str!("../migrations/009_letters.sql")))?;
+            db(tx.execute_batch("PRAGMA user_version=9;"))?;
             db(tx.commit())?;
         }
         db(conn.execute("DELETE FROM import_stage WHERE firm_id=?", [&firm_id]))?;
@@ -731,7 +738,7 @@ impl Repository {
             })
         }))?
         .collect())?;
-        let mut s=db(self.conn.prepare("SELECT m.id,m.client_id,c.legal_name,m.mission_ref,m.mission_type,m.mandate,m.period_start,m.period_end,m.currency,m.pack,m.state,m.due_date,m.lead_actor_id,m.pack_version,m.methodology_version FROM mission m JOIN client c ON c.firm_id=m.firm_id AND c.id=m.client_id JOIN mission_member mm ON mm.firm_id=m.firm_id AND mm.mission_id=m.id WHERE m.firm_id=? AND mm.actor_id=? ORDER BY m.period_end DESC,m.mission_ref"))?;
+        let mut s=db(self.conn.prepare("SELECT m.id,m.client_id,c.legal_name,m.mission_ref,m.mission_type,m.mandate,m.period_start,m.period_end,m.currency,m.pack,m.state,m.due_date,m.lead_actor_id,COALESCE(b.pack_version,m.pack_version),COALESCE(b.pack_version,'non épinglé') FROM mission m LEFT JOIN m4_binding b ON b.firm_id=m.firm_id AND b.mission_id=m.id JOIN client c ON c.firm_id=m.firm_id AND c.id=m.client_id JOIN mission_member mm ON mm.firm_id=m.firm_id AND mm.mission_id=m.id WHERE m.firm_id=? AND mm.actor_id=? ORDER BY m.period_end DESC,m.mission_ref"))?;
         let missions = db(db(s.query_map(params![self.firm_id, self.actor_id], |r| {
             Ok(Mission {
                 id: r.get(0)?,

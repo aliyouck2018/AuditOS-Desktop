@@ -49,3 +49,8 @@ La version de développement 0.5.0 raccorde les écrans connaissance de l’enti
 Recette reproductible : compiler le pilote de test avec `cargo build --locked --manifest-path crates/business/Cargo.toml --example integration_driver`, lancer Vite après build, puis `CHROMIUM_PATH=/chemin/chromium node .recette-m4/native.cjs` à la racine. `node .recette-m4/benchmark.cjs 100000` teste deux GL fictifs et les agrégats exacts du comparatif. Le pilote JSON est uniquement une infrastructure de test : ne pas le distribuer.
 
 Le workflow Windows M4 est manuel et ne doit être déclenché qu’après contre-audit et accord du PO. Voir `docs/M4_Final_Validation_Report_2026-12-24.md`. Pas de données réelles avant recette native, sauvegarde vérifiée et validation professionnelle.
+
+### Correctif M4.4 et extension M2.1
+- Comparatif N/N-1 : exercices annuels non chevauchants, progression exacte ; enregistrements de planification verrouillés pendant la sauvegarde et version méthodologique épinglée cohérente.
+- Mission → Acceptation et maintien : dix modèles originaux candidats, filtrés par décision/type ; aperçu, génération locale PDF + DOCX, historique immuable chiffré et empreintes. Les versions restent des projets non signés à revoir. Schéma métier v9, sauvegarder un profil/base correspondant avant migration.
+- Voir [rapport de recette et ADR M4.4 / M2.1](docs/M4_4_M2_1_Validation_Report.md). Attente du contre-audit avant toute compilation Windows.
