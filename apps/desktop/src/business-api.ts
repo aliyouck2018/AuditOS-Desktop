@@ -1,4 +1,5 @@
 import type {Pack} from './domain';
+import type {PlanningRequest} from './planning-api';
 import {importErrors,type ImportRequest} from './import-api';
 export interface Client{ id:string;code:string;name:string;identifier:string;jurisdiction:string;sector:string;permanentVersion:number;notes:string }
 export interface Actor{id:string;name:string;role:'local_admin'|'associate'|'manager'|'auditor'|'read_only';active:boolean}
@@ -15,7 +16,7 @@ type ClientInput=Pick<Client,'code'|'name'|'identifier'|'jurisdiction'|'sector'|
 type MissionInput=Pick<Mission,'clientId'|'reference'|'missionType'|'mandate'|'periodStart'|'periodEnd'|'currency'|'pack'|'dueDate'|'leadActorId'>&{memberIds:string[]};
 type DecisionInput=Pick<Decision,'independence'|'conflict'|'decision'|'rationale'>;
 type TaskInput=Pick<Task,'title'|'dueDate'|'assigneeId'|'estimatedMinutes'>;
-export type BusinessRequest=ImportRequest|
+export type BusinessRequest=ImportRequest|PlanningRequest|
  {action:'snapshot'}|{action:'add_client';input:ClientInput}|{action:'permanent_history';clientId:string}|
  {action:'add_permanent_version';clientId:string;notes:string}|{action:'reuse_permanent_version';clientId:string;version:number}|
  {action:'documents';clientId:string}|{action:'add_document';clientId:string;input:{fileName:string;contentBase64:string;seriesId:string|null}}|
@@ -56,6 +57,16 @@ const errors:Record<string,string>={
  BUSINESS_DB_ERROR:'Opération impossible dans la base métier. Aucune confirmation d’enregistrement.',
  SQLCIPHER_REQUIRED:'Le moteur SQLCipher n’est pas disponible.',
  PACK_NOT_ENTITLED:'Ce pack nécessite une licence Enterprise.',
+ M4_VERSION_CONFLICT:'Une nouvelle version a été enregistrée. Actualisez avant de poursuivre.',
+ M4_VERSION_LIMIT:'Limite de versions atteinte pour cette mission.',
+ M4_EVIDENCE_REQUIRED:'Sélectionnez des preuves distinctes (30 au maximum).',
+ M4_EVIDENCE_SCOPE:'Une pièce ne relève pas du dossier permanent de ce client.',
+ M4_ASSESSMENT_REQUIRED:'Documentez la version courante de la connaissance de l’entité.',
+ M4_AMOUNT_INVALID:'Montant entier positif hors format ou limites.',
+ M4_RATE_INVALID:'Taux décimal invalide ou incohérent.',
+ M4_THRESHOLD_INVALID:'Seuils arrondis incohérents ou nuls.',
+ M4_PACK_NOT_SUPPORTED:'Référentiel de planification sectoriel non disponible.',
+ M4_DATA_INTEGRITY:'Données de planification illisibles.',
  BUSINESS_SCHEMA_UNSUPPORTED:'Version de base non prise en charge.',
  BUSINESS_PROFILE_MISMATCH:'Le profil ne correspond pas à la base métier.',
 };

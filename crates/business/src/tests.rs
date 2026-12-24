@@ -312,7 +312,7 @@ fn migration_from_real_v1_preserves_rows() {
     let (d, r) = setup();
     let file = d.path().join("business.db");
     // Remove only v2 objects within a temporary fixture to recreate a v1 schema.
-    r.conn.execute_batch("DROP TABLE import_source_chunk; DROP TABLE import_stage_chunk; DROP TABLE import_stage; ALTER TABLE import_dataset DROP COLUMN source_chunked; DROP TABLE analysis_note; DROP TABLE bank_allocation; DROP TABLE bank_match; DROP TABLE data_run; DROP TABLE import_entry; DROP TABLE import_dataset; DROP TABLE import_profile; DROP TRIGGER permanent_document_no_update; DROP TRIGGER permanent_document_no_delete; DROP TABLE permanent_document; DROP TRIGGER permanent_note_no_update; DROP TRIGGER permanent_note_no_delete; PRAGMA user_version=1;").unwrap();
+    r.conn.execute_batch("DROP TABLE materiality_version; DROP TABLE entity_assessment; DROP TABLE import_source_chunk; DROP TABLE import_stage_chunk; DROP TABLE import_stage; ALTER TABLE import_dataset DROP COLUMN source_chunked; DROP TABLE analysis_note; DROP TABLE bank_allocation; DROP TABLE bank_match; DROP TABLE data_run; DROP TABLE import_entry; DROP TABLE import_dataset; DROP TABLE import_profile; DROP TRIGGER permanent_document_no_update; DROP TRIGGER permanent_document_no_delete; DROP TABLE permanent_document; DROP TRIGGER permanent_note_no_update; DROP TRIGGER permanent_note_no_delete; PRAGMA user_version=1;").unwrap();
     drop(r);
     // Write encrypted legacy rows directly, as the prior version did.
     let conn = Connection::open(&file).unwrap();
@@ -337,7 +337,7 @@ fn migration_from_real_v1_preserves_rows() {
         r.conn
             .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
             .unwrap(),
-        6
+        7
     );
     assert_eq!(r.add_permanent_version("legacy", "Notes V2").unwrap(), 2);
 }
@@ -741,7 +741,7 @@ fn import_xlsx_sheet_and_raw_exact_values() {
 fn migration_v2_to_v3_preserves_client_and_documents() {
     let (d, mut r) = setup();
     let c = r.add_client(client()).unwrap();
-    r.conn.execute_batch("DROP TABLE import_source_chunk; DROP TABLE import_stage_chunk; DROP TABLE import_stage; ALTER TABLE import_dataset DROP COLUMN source_chunked; DROP TABLE analysis_note; DROP TABLE bank_allocation; DROP TABLE bank_match; DROP TABLE data_run; DROP TABLE import_entry; DROP TABLE import_dataset; DROP TABLE import_profile; PRAGMA user_version=2;").unwrap();
+    r.conn.execute_batch("DROP TABLE materiality_version; DROP TABLE entity_assessment; DROP TABLE import_source_chunk; DROP TABLE import_stage_chunk; DROP TABLE import_stage; ALTER TABLE import_dataset DROP COLUMN source_chunked; DROP TABLE analysis_note; DROP TABLE bank_allocation; DROP TABLE bank_match; DROP TABLE data_run; DROP TABLE import_entry; DROP TABLE import_dataset; DROP TABLE import_profile; PRAGMA user_version=2;").unwrap();
     drop(r);
     let r = Repository::open(
         &d.path().join("business.db"),
@@ -754,7 +754,7 @@ fn migration_v2_to_v3_preserves_client_and_documents() {
         r.conn
             .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
             .unwrap(),
-        6
+        7
     );
     assert_eq!(
         r.conn
@@ -932,7 +932,7 @@ fn analytics_exact_and_annotation() {
 fn migration_v3_to_v4_preserves_entries() {
     let (d, mut r) = setup();
     let (m, ds) = analysis_fixture(&mut r);
-    r.conn.execute_batch("DROP TABLE import_source_chunk; DROP TABLE import_stage_chunk; DROP TABLE import_stage; ALTER TABLE import_dataset DROP COLUMN source_chunked; DROP TABLE analysis_note; DROP TABLE bank_allocation; DROP TABLE bank_match; DROP TABLE data_run; ALTER TABLE import_entry DROP COLUMN source_record; ALTER TABLE import_entry DROP COLUMN journal; ALTER TABLE import_entry DROP COLUMN sequence_ref; PRAGMA user_version=3;").unwrap();
+    r.conn.execute_batch("DROP TABLE materiality_version; DROP TABLE entity_assessment; DROP TABLE import_source_chunk; DROP TABLE import_stage_chunk; DROP TABLE import_stage; ALTER TABLE import_dataset DROP COLUMN source_chunked; DROP TABLE analysis_note; DROP TABLE bank_allocation; DROP TABLE bank_match; DROP TABLE data_run; ALTER TABLE import_entry DROP COLUMN source_record; ALTER TABLE import_entry DROP COLUMN journal; ALTER TABLE import_entry DROP COLUMN sequence_ref; PRAGMA user_version=3;").unwrap();
     drop(r);
     let mut r = Repository::open(
         &d.path().join("business.db"),
@@ -1820,7 +1820,7 @@ fn m39_migrate_v5_preserves_legacy_provenance_and_replay() {
         .unwrap();
     let id = run["id"].as_str().unwrap().to_string();
     // Recreate v5 schema and metadata on a synthetic copy; original rows/bytes unchanged.
-    r.conn.execute_batch("DROP TRIGGER import_dataset_no_update; UPDATE import_dataset SET report_json=json_set(report_json,'$.ruleVersion','gl-native-v1'); CREATE TRIGGER import_dataset_no_update BEFORE UPDATE ON import_dataset BEGIN SELECT RAISE(ABORT,'DATASET_IMMUTABLE'); END; ALTER TABLE import_entry DROP COLUMN source_record; PRAGMA user_version=5;").unwrap();
+    r.conn.execute_batch("DROP TABLE materiality_version; DROP TABLE entity_assessment; DROP TRIGGER import_dataset_no_update; UPDATE import_dataset SET report_json=json_set(report_json,'$.ruleVersion','gl-native-v1'); CREATE TRIGGER import_dataset_no_update BEFORE UPDATE ON import_dataset BEGIN SELECT RAISE(ABORT,'DATASET_IMMUTABLE'); END; ALTER TABLE import_entry DROP COLUMN source_record; PRAGMA user_version=5;").unwrap();
     // Existing v2 analytics results have the same canonical grouping semantics.
     r.conn.execute_batch("DROP TRIGGER data_run_no_update; UPDATE data_run SET rule_version='m3-analysis-v2'; CREATE TRIGGER data_run_no_update BEFORE UPDATE ON data_run BEGIN SELECT RAISE(ABORT,'DATA_RUN_IMMUTABLE'); END;").unwrap();
     drop(r);
@@ -1840,4 +1840,199 @@ fn m39_migrate_v5_preserves_legacy_provenance_and_replay() {
         original["sha256"]
     );
     assert_eq!(r.replay_run(&m, &ds, &id).unwrap()["matches"], true);
+}
+
+fn planning_document(r: &mut Repository, client: &str) -> String {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    r.add_document(
+        client,
+        DocumentInput {
+            file_name: "Justificatif-fictif.pdf".into(),
+            content_base64: STANDARD.encode(b"%PDF-1.4\n% fixture M4 fictive\n%%EOF\n"),
+            series_id: None,
+        },
+    )
+    .unwrap()
+}
+fn knowledge_input(doc: &str) -> AssessmentInput {
+    AssessmentInput {
+        activity: "Distribution fictive".into(),
+        governance: "Conseil fictif".into(),
+        process_summary: "Achats, ventes, stocks".into(),
+        information_systems: "ERP fictif".into(),
+        legal_context: "Cadre vérifié par l'auditeur".into(),
+        key_changes: "Aucun changement signalé".into(),
+        evidence_ids: vec![doc.into()],
+        state: "documented".into(),
+        rationale: "Entretien et pièces fictifs".into(),
+    }
+}
+fn materiality_input(doc: &str, assessment_version: i64) -> MaterialityInput {
+    MaterialityInput {
+        base_type: "revenue".into(),
+        base_minor: "250000000".into(),
+        global_rate: "0.8".into(),
+        performance_rate: "65".into(),
+        trivial_rate: "4".into(),
+        rationale: "Hypothèses de test seulement, non normatives".into(),
+        evidence_ids: vec![doc.into()],
+        assessment_version,
+    }
+}
+#[test]
+fn m4_exact_golden_materiality_and_rate_bounds() {
+    let mut i = materiality_input("doc", 1);
+    assert_eq!(
+        planning::calculate(&i).unwrap(),
+        (2_000_000, 1_300_000, 80_000)
+    );
+    i.base_minor = "9007199254740993".into();
+    i.global_rate = "100".into();
+    i.performance_rate = "50".into();
+    i.trivial_rate = "0".into();
+    assert_eq!(
+        planning::calculate(&i).unwrap(),
+        (9007199254740993, 4503599627370497, 0)
+    );
+    i.base_minor = "9223372036854775807".into();
+    i.performance_rate = "100".into();
+    assert_eq!(
+        planning::calculate(&i).unwrap(),
+        (9223372036854775807, 9223372036854775807, 0)
+    );
+    for rate in ["-1", "NaN", "1e2", "0.00001", "100.0001", "1.", "", "1,5"] {
+        i.global_rate = rate.into();
+        assert!(planning::calculate(&i).is_err(), "{rate}");
+    }
+    i.global_rate = "100".into();
+    i.base_minor = "1".into();
+    i.performance_rate = "0.1".into();
+    assert!(planning::calculate(&i).is_err());
+}
+#[test]
+fn m4_versions_evidence_mission_scope_and_staleness() {
+    let (d, mut r) = setup();
+    let m = active_import_mission(&mut r);
+    let c = r.snapshot().unwrap().clients[0].id.clone();
+    let doc = planning_document(&mut r, &c);
+    assert_eq!(
+        r.planning_detail(&m).unwrap()["assessments"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+    assert_eq!(
+        r.save_materiality(&m, 0, materiality_input(&doc, 1))
+            .unwrap_err(),
+        "M4_ASSESSMENT_REQUIRED"
+    );
+    let mut other = client();
+    other.code = "OTHER".into();
+    let other_id = r.add_client(other).unwrap();
+    let foreign = planning_document(&mut r, &other_id);
+    assert_eq!(
+        r.save_assessment(&m, 0, knowledge_input(&foreign))
+            .unwrap_err(),
+        "M4_EVIDENCE_SCOPE"
+    );
+    let mut incomplete = knowledge_input(&doc);
+    incomplete.activity.clear();
+    assert!(r.save_assessment(&m, 0, incomplete.clone()).is_err());
+    incomplete.state = "draft".into();
+    let v = r.save_assessment(&m, 0, incomplete).unwrap();
+    assert_eq!(v["assessments"][0]["content"]["state"], "draft");
+    assert!(r
+        .save_materiality(&m, 0, materiality_input(&doc, 1))
+        .is_err());
+    assert_eq!(
+        r.save_assessment(&m, 0, knowledge_input(&doc)).unwrap_err(),
+        "M4_VERSION_CONFLICT"
+    );
+    r.save_assessment(&m, 1, knowledge_input(&doc)).unwrap();
+    let v = r
+        .save_materiality(&m, 0, materiality_input(&doc, 2))
+        .unwrap();
+    assert_eq!(v["materiality"][0]["content"]["globalMinor"], "2000000");
+    assert_eq!(
+        v["materiality"][0]["content"]["performanceMinor"],
+        "1300000"
+    );
+    assert_eq!(v["materiality"][0]["content"]["evidence"][0]["id"], doc);
+    assert_eq!(v["materialityStale"], false);
+    assert_eq!(
+        r.save_materiality(&m, 0, materiality_input(&doc, 2))
+            .unwrap_err(),
+        "M4_VERSION_CONFLICT"
+    );
+    r.save_assessment(&m, 2, knowledge_input(&doc)).unwrap();
+    assert_eq!(r.planning_detail(&m).unwrap()["materialityStale"], true);
+    assert_eq!(
+        r.save_materiality(&m, 1, materiality_input(&doc, 2))
+            .unwrap_err(),
+        "M4_ASSESSMENT_REQUIRED"
+    );
+    r.save_materiality(&m, 1, materiality_input(&doc, 3))
+        .unwrap();
+    assert_eq!(r.planning_detail(&m).unwrap()["materialityStale"], false);
+    assert!(r
+        .conn
+        .execute("UPDATE materiality_version SET content_json='{}'", [])
+        .is_err());
+    assert!(r.conn.execute("DELETE FROM entity_assessment", []).is_err());
+    assert!(r.planning_detail("foreign-mission").is_err());
+    drop(r);
+    let r = Repository::open(
+        &d.path().join("business.db"),
+        &derive_key(&[7; 32]),
+        &profile(),
+    )
+    .unwrap();
+    let v = r.planning_detail(&m).unwrap();
+    assert_eq!(v["assessments"].as_array().unwrap().len(), 3);
+    assert_eq!(v["materiality"].as_array().unwrap().len(), 2);
+    assert!(!r
+        .events()
+        .unwrap()
+        .iter()
+        .filter(|e| e.mission_id.as_deref() == Some(&m))
+        .collect::<Vec<_>>()
+        .is_empty());
+}
+#[test]
+fn m4_v6_migration_preserves_import_and_draft_guard() {
+    let (d, mut r) = setup();
+    let (m, ds) = analysis_fixture(&mut r);
+    let before = r.import_original(&m, &ds).unwrap()["sha256"].clone();
+    r.conn
+        .execute_batch(
+            "DROP TABLE materiality_version; DROP TABLE entity_assessment; PRAGMA user_version=6;",
+        )
+        .unwrap();
+    drop(r);
+    let mut r = Repository::open(
+        &d.path().join("business.db"),
+        &derive_key(&[7; 32]),
+        &profile(),
+    )
+    .unwrap();
+    assert_eq!(r.import_original(&m, &ds).unwrap()["sha256"], before);
+    assert_eq!(
+        r.planning_detail(&m).unwrap()["materiality"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+    let c = r.snapshot().unwrap().clients[0].id.clone();
+    let mut i = mission(c.clone(), r.actor_id.clone());
+    i.reference = "DRAFT-M4".into();
+    i.mandate = "M-02".into();
+    let draft = r.create_mission(i).unwrap();
+    let doc = planning_document(&mut r, &c);
+    assert_eq!(
+        r.save_assessment(&draft, 0, knowledge_input(&doc))
+            .unwrap_err(),
+        "BUSINESS_MISSION_NOT_ACTIVE"
+    );
 }

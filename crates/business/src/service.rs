@@ -241,6 +241,19 @@ pub enum Request {
         dataset_id: String,
         run_id: String,
     },
+    PlanningDetail {
+        mission_id: String,
+    },
+    SaveAssessment {
+        mission_id: String,
+        expected_version: i64,
+        input: AssessmentInput,
+    },
+    SaveMateriality {
+        mission_id: String,
+        expected_version: i64,
+        input: MaterialityInput,
+    },
     Events {},
 }
 pub struct LocalService {
@@ -634,6 +647,17 @@ impl LocalService {
                 dataset_id,
                 run_id,
             } => r.data_run_original(&mission_id, &dataset_id, &run_id),
+            Request::PlanningDetail { mission_id } => r.planning_detail(&mission_id),
+            Request::SaveAssessment {
+                mission_id,
+                expected_version,
+                input,
+            } => r.save_assessment(&mission_id, expected_version, input),
+            Request::SaveMateriality {
+                mission_id,
+                expected_version,
+                input,
+            } => r.save_materiality(&mission_id, expected_version, input),
             Request::Events {} => val(r.events()?),
         }
     }

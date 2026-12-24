@@ -1,0 +1,15 @@
+const {chromium}=require('playwright'), assert=require('node:assert/strict'),{pathToFileURL}=require('node:url'),path=require('node:path');
+(async()=>{const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH,args:['--no-sandbox']});const page=await browser.newPage({viewport:{width:1366,height:768}});let errors=[];page.on('pageerror',e=>errors.push(String(e)));
+await page.goto(pathToFileURL(path.resolve(__dirname,'AuditOS_M4_1_Wireframes_V1.html')).href);
+await page.locator('aside [data-page=materiality]').click();
+assert.match(await page.locator('#gresult').innerText(),/2.000.000 XAF/);
+await page.locator('#matForm button[type=submit]').click();assert.match(await page.locator('#matError').innerText(),/Documenter/);
+await page.locator('aside [data-page=knowledge]').click();await page.locator('#saveDraft').click();assert.match(await page.locator('#kbadge').innerText(),/Brouillon · V1/);
+await page.locator('#knowledgeForm button[type=submit]').click();assert.match(await page.locator('#kbadge').innerText(),/Documentée · V2/);
+await page.locator('aside [data-page=materiality]').click();await page.locator('#matForm button[type=submit]').click();assert.match(await page.locator('#mbadge').innerText(),/Documentée · V1/);
+await page.locator('#global').fill('101');assert.match(await page.locator('#matError').innerText(),/supérieur/);await page.locator('#global').fill('0.8');
+await page.locator('aside [data-page=knowledge]').click();await page.locator('#knowledgeForm button[type=submit]').click();
+await page.locator('aside [data-page=materiality]').click();assert.match(await page.locator('#mbadge').innerText(),/À réexaminer/);
+await page.locator('#theme').click();await page.locator('#theme').click();assert.equal(await page.locator('html').getAttribute('data-theme'),'dark');
+await page.locator('#toggle').click();assert.equal(await page.locator('#shell').evaluate(e=>e.classList.contains('closed')),true);await page.locator('#toggle').click();
+await page.evaluate(()=>scrollTo(0,0));await page.screenshot({path:'/tmp/m41-dark.png'});assert.deepEqual(errors,[]);await browser.close();console.log('PASS wireframes: calculation, gate, draft, documentation, version invalidation, rate rejection, themes and sidebar; zero JS errors')})().catch(e=>{console.error(e);process.exit(1)});
