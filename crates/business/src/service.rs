@@ -56,6 +56,11 @@ pub enum Request {
         mission_id: String,
         input: DecisionInput,
     },
+    PolarsCheck {
+        mission_id: String,
+        dataset_id: String,
+        offset: usize,
+    },
     LetterTemplates {
         mission_id: String,
     },
@@ -66,6 +71,8 @@ pub enum Request {
     GenerateLetter {
         mission_id: String,
         input: LetterInput,
+        #[serde(default)]
+        expected_pdf_sha256: Option<String>,
     },
     ListLetters {
         mission_id: String,
@@ -321,6 +328,12 @@ pub enum Request {
     },
     Events {},
 }
+struct PendingLetter {
+    mission: String,
+    draft: letters::LetterDraft,
+    cabinet: serde_json::Value,
+    rendered: sidecar::RenderedLetter,
+}
 pub struct LocalService {
     // Lock remains held for the entire process; repo drops before the lease.
     repo: Option<Repository>,
@@ -328,6 +341,8 @@ pub struct LocalService {
     database: PathBuf,
     business_key: Zeroizing<[u8; 32]>,
     _lease: ProfileLease,
+    document_engine: bool,
+    pending_letter: Option<PendingLetter>,
 }
 impl LocalService {
     // Only called from the native startup path (or test harness).
@@ -341,9 +356,47 @@ impl LocalService {
             database,
             business_key,
             _lease: lease,
+            document_engine: false,
+            pending_letter: None,
         };
         service.read_profile()?;
         Ok(service)
+    }
+    pub fn with_document_engine(mut self) -> Self {
+        self.document_engine = true;
+        self
+    }
+    fn cabinet_header(&self) -> Result<serde_json::Value> {
+        let p = self.read_profile()?.ok_or("PROFILE_REQUIRED")?;
+        Ok(serde_json::json!({"name":p.cabinet.name,"address":p.cabinet.address,"registration":p.cabinet.registration}))
+    }
+    fn preview_rendered(&mut self, mission: &str, input: &LetterInput) -> Result<serde_json::Value> {
+        self.pending_letter = None;
+        let cabinet = self.cabinet_header()?;
+        let draft = self.repo()?.draft_letter(mission, input)?;
+        let rendered = sidecar::render_letter(&draft.paragraphs, &cabinet)?;
+        let mut value = serde_json::to_value(&draft).map_err(|_| "BUSINESS_SERIALIZATION_ERROR")?;
+        value["pages"] = serde_json::json!(&rendered.pages);
+        value["pdfSha256"] = serde_json::json!(&rendered.pdf_sha256);
+        self.pending_letter = Some(PendingLetter { mission:mission.into(), draft, cabinet, rendered });
+        Ok(value)
+    }
+    fn generate_rendered(&mut self, mission: &str, input: &LetterInput, expected: Option<&str>) -> Result<serde_json::Value> {
+        let pending = self.pending_letter.take().ok_or("LETTER_PREVIEW_REQUIRED")?;
+        let cabinet = self.cabinet_header()?;
+        let r = self.repo()?;
+        let draft = r.draft_letter(mission, input)?;
+        if pending.mission != mission || pending.draft != draft || pending.cabinet != cabinet
+            || expected != Some(pending.rendered.pdf_sha256.as_str()) {
+            return Err("LETTER_PREVIEW_REQUIRED".into());
+        }
+        r.store_letter(mission, draft, pending.rendered.pdf, pending.rendered.docx, "reportlab-v1")
+    }
+    pub fn export_letter_bytes(&mut self, mission: &str, letter: &str, format: &str) -> Result<(String, Vec<u8>)> {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        let doc = self.repo()?.letter_content(mission, letter, format)?;
+        let bytes = STANDARD.decode(doc.content_base64).map_err(|_| "LETTER_INTEGRITY")?;
+        Ok((doc.file_name, bytes))
     }
     pub fn read_profile(&self) -> Result<Option<Profile>> {
         let profile = self.profile.load()?;
@@ -468,6 +521,13 @@ impl LocalService {
         Ok(self.repo.as_mut().expect("initialized"))
     }
     pub fn execute(&mut self, request: Request) -> Result<serde_json::Value> {
+        let request = if self.document_engine {
+            match request {
+                Request::PreviewLetter { mission_id, input } => return self.preview_rendered(&mission_id, &input),
+                Request::GenerateLetter { mission_id, input, expected_pdf_sha256 } => return self.generate_rendered(&mission_id, &input, expected_pdf_sha256.as_deref()),
+                other => other,
+            }
+        } else { request };
         let r = self.repo()?;
         fn val<T: Serialize>(value: T) -> Result<serde_json::Value> {
             serde_json::to_value(value).map_err(|_| "BUSINESS_SERIALIZATION_ERROR".into())
@@ -497,9 +557,10 @@ impl LocalService {
                 serde_json::json!({"members":r.members(&mission_id)?,"decision":r.decision(&mission_id)?,"tasks":r.tasks(&mission_id)?}),
             ),
             Request::Decide { mission_id, input } => val(r.decide(&mission_id, input)?),
+            Request::PolarsCheck { mission_id, dataset_id, offset } => r.polars_check(&mission_id, &dataset_id, offset),
             Request::LetterTemplates { mission_id } => r.letter_templates(&mission_id),
             Request::PreviewLetter { mission_id, input } => r.preview_letter(&mission_id, &input),
-            Request::GenerateLetter { mission_id, input } => r.generate_letter(&mission_id, &input),
+            Request::GenerateLetter { mission_id, input, .. } => r.generate_letter(&mission_id, &input),
             Request::ListLetters { mission_id } => r.list_letters(&mission_id),
             Request::LetterContent {
                 mission_id,

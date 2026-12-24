@@ -9,6 +9,11 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+      - name: Guard historical M4 build
+        shell: pwsh
+        run: |
+          $config = Get-Content apps/desktop/src-tauri/tauri.conf.json -Raw | ConvertFrom-Json
+          if ($config.version -ne '0.5.0') { throw "Use the M4.5 candidate workflow for this version." }
       - uses: actions/setup-node@v4
         with:
           node-version: '24'

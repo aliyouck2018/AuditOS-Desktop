@@ -1,4 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod native_export;
+use auditos_business::sidecar;
 use auditos_business::{with_job, JobControl, LocalService, Request};
 use auditos_foundation::{CabinetInput, Edition, LeaseError, Pack, Profile, ProfileLease, Store};
 use std::{
@@ -64,6 +66,7 @@ fn store(path: PathBuf) -> Result<LocalService, String> {
     };
     let k = key(&path)?;
     LocalService::new(lease, Store::new(path, *k, Edition::Standard), &k)
+        .map(LocalService::with_document_engine)
 }
 #[tauri::command]
 fn read_profile(state: tauri::State<'_, NativeProfile>) -> Result<Option<Profile>, String> {
@@ -145,6 +148,30 @@ fn business_job_cancel(jobs: tauri::State<'_, NativeJobs>, job_id: String) -> Re
         .ok_or("JOB_NOT_FOUND")?;
     Ok(job.1.cancel())
 }
+#[tauri::command]
+async fn engine_status() -> Result<sidecar::EngineStatus, String> {
+    tauri::async_runtime::spawn_blocking(sidecar::ping)
+        .await
+        .map_err(|_| "ENGINE_JOB_FAILED".to_string())?
+}
+#[tauri::command]
+async fn export_letter(
+    state: tauri::State<'_, NativeProfile>, window: tauri::WebviewWindow,
+    mission_id: String, letter_id: String, format: String,
+) -> Result<bool, String> {
+    #[cfg(windows)]
+    let owner = window.hwnd().map_err(|_| "LETTER_EXPORT_FAILED")?.0 as usize;
+    #[cfg(not(windows))]
+    let owner = { let _ = window; 0usize };
+    let profile = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let (name, bytes) = {
+            let mut locked = profile.lock().map_err(|_| "PROFILE_LOCK_FAILED")?;
+            locked.as_mut().map_err(|e| e.clone())?.export_letter_bytes(&mission_id, &letter_id, &format)?
+        };
+        native_export::save(name, bytes, &format, owner)
+    }).await.map_err(|_| "LETTER_EXPORT_FAILED".to_string())?
+}
 fn main() {
     tauri::Builder::default()
         .setup(|app| {
@@ -164,7 +191,9 @@ fn main() {
             check_pack,
             business_dispatch,
             business_job_status,
-            business_job_cancel
+            business_job_cancel,
+            engine_status,
+            export_letter
         ])
         .run(tauri::generate_context!())
         .expect("error while running AuditOS");

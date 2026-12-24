@@ -1,7 +1,7 @@
 import {useState,useRef,useEffect} from 'react';
 import {business as direct,type BusinessRequest} from './business-api';
 type Status={processed:number;state:'running'|'cancel_requested'|'committing'};
-const long=new Set(['preview_stage_balance','commit_stage_reconciled','inspect_stage','analyze_stage','save_stage_profile','commit_stage','inspect_import','analyze_import','save_import_profile','preview_import_balance','commit_import','commit_import_reconciled','reconcile','run_analytics','replay_run','compare_movements']);
+const long=new Set(['preview_stage_balance','commit_stage_reconciled','inspect_stage','analyze_stage','save_stage_profile','commit_stage','inspect_import','analyze_import','save_import_profile','preview_import_balance','commit_import','commit_import_reconciled','reconcile','run_analytics','replay_run','compare_movements','polars_check']);
 export function useImportJob(){
  const [status,setStatus]=useState<Status|null>(null),[active,setActive]=useState(false),[cancelMessage,setCancelMessage]=useState('');
  const current=useRef<string|null>(null);

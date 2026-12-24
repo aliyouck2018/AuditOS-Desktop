@@ -2500,3 +2500,53 @@ fn m21_v8_migration_preserves_existing_decision() {
         )
         .is_ok());
 }
+
+#[test]
+fn m45_polars_scope_is_checked_before_engine() {
+    let (_d, mut r) = setup();
+    let mission = active_import_mission(&mut r);
+    assert_eq!(r.polars_check(&mission, "missing-dataset", 0).unwrap_err(), "BUSINESS_ACCESS_DENIED");
+    assert!(r.polars_check("other-mission", "missing-dataset", 0).is_err());
+}
+
+#[test]
+fn m45_polars_progress_counts_batches_and_remainder_exactly() {
+    use std::sync::Arc;
+    let (_d, mut r) = setup();
+    let mission = active_import_mission(&mut r);
+    let mut csv = String::from("Compte;Date;Libelle;Debit;Credit\n");
+    for i in 0..4097 {
+        csv.push_str(&format!(
+            "001;01/01/2026;Debit {i};1;\n701;01/01/2026;Credit {i};;1\n"
+        ));
+    }
+    let src = || import_source("progress.csv", csv.as_bytes());
+    let mut spec = import_spec();
+    spec.format.header_row = 1;
+    let report = r.analyze_import(&mission, src(), spec.clone()).unwrap();
+    let dataset = r.commit_import(
+        &mission, src(), spec, report["sha256"].as_str().unwrap(), "Balance absente",
+    ).unwrap();
+    // Exact 1024 boundary (the audit reproduction), remainder, and one row.
+    for (offset, count, debits, credits) in [
+        (2, 8192, 4096, 4096),
+        (0, 8194, 4097, 4097),
+        (8193, 1, 0, 1),
+    ] {
+        let job = Arc::new(JobControl::new());
+        let result = with_job(job.clone(), || {
+            r.polars_check_with(&mission, &dataset, offset, |rows| {
+                assert_eq!(rows.len(), count);
+                assert_eq!(job.status()["processed"], count);
+                let mut accounts = Vec::new();
+                if debits > 0 {
+                    accounts.push(serde_json::json!(["001", debits, debits.to_string(), "0"]));
+                }
+                accounts.push(serde_json::json!(["701", credits, "0", credits.to_string()]));
+                Ok(serde_json::json!({"rows":count,"accounts":accounts}))
+            })
+        }).unwrap();
+        assert_eq!(result["rows"], count);
+        assert_eq!(job.status()["processed"], count);
+    }
+}

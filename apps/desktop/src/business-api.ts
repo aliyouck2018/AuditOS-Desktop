@@ -19,7 +19,7 @@ type DecisionInput=Pick<Decision,'independence'|'conflict'|'decision'|'rationale
 type TaskInput=Pick<Task,'title'|'dueDate'|'assigneeId'|'estimatedMinutes'>;
 export interface LetterInput{templateId:string;letterDate:string;recipient:string;details:string}
 export interface LetterTemplate{id:string;title:string;version:string}
-export interface LetterDraft{templateId:string;templateVersion:string;title:string;decisionVersion:number;paragraphs:string[]}
+export interface LetterDraft{templateId:string;templateVersion:string;title:string;decisionVersion:number;paragraphs:string[];pages?:string[];pdfSha256?:string}
 export interface LetterRecord{id:string;templateId:string;templateVersion:string;title:string;version:number;decisionVersion:number;createdAt:string;pdfSha256:string;docxSha256:string}
 export type BusinessRequest=ImportRequest|PlanningRequest|MethodologyRequest|
  {action:'snapshot'}|{action:'add_client';input:ClientInput}|{action:'permanent_history';clientId:string}|
@@ -28,7 +28,8 @@ export type BusinessRequest=ImportRequest|PlanningRequest|MethodologyRequest|
  {action:'document_content';clientId:string;documentId:string}|{action:'add_actor';name:string;role:string}|{action:'set_actor_active';actorId:string;active:boolean}|
  {action:'create_mission';input:MissionInput}|{action:'mission_detail';missionId:string}|{action:'decide';missionId:string;input:DecisionInput}|
  {action:'letter_templates';missionId:string}|{action:'list_letters';missionId:string}|
- {action:'preview_letter'|'generate_letter';missionId:string;input:LetterInput}|
+ {action:'preview_letter';missionId:string;input:LetterInput}|{action:'generate_letter';missionId:string;input:LetterInput;expectedPdfSha256?:string}|
+ {action:'polars_check';missionId:string;datasetId:string;offset:number}|
  {action:'letter_content';missionId:string;letterId:string;format:'pdf'|'docx'}|
  {action:'add_task';missionId:string;input:TaskInput}|{action:'complete_task';missionId:string;taskId:string}|{action:'events'};
 export async function business<T>(request:BusinessRequest):Promise<T>{
@@ -36,7 +37,26 @@ export async function business<T>(request:BusinessRequest):Promise<T>{
  if(!invoke)throw 'BUSINESS_NATIVE_REQUIRED';
  return invoke<T>('business_dispatch',{request});
 }
+export async function exportLetter(missionId:string,letterId:string,format:'pdf'|'docx'):Promise<boolean>{
+ const invoke=window.__TAURI__?.core?.invoke;
+ if(!invoke)throw 'BUSINESS_NATIVE_REQUIRED';
+ return invoke<boolean>('export_letter',{missionId,letterId,format});
+}
 const errors:Record<string,string>={
+ ENGINE_NOT_INSTALLED:'Moteur Python absent. Réinstallez AuditOS avec le setup M4.5.',
+ ENGINE_TIMEOUT:'Le moteur a dépassé le délai autorisé. Réessayez.',
+ ENGINE_SUPERVISION_FAILED:'Impossible de superviser le moteur Python. Aucun traitement effectué.',
+ ENGINE_BUSY:'Le moteur traite déjà une demande.',
+ ENGINE_REQUEST_INVALID:'Données non acceptées par le moteur (format, caractères ou limites).',
+ ENGINE_RESPONSE_INVALID:'Réponse du moteur invalide. Aucun résultat confirmé.',
+ ENGINE_OPERATION_FAILED:'Échec du moteur Python. Aucun résultat confirmé.',
+ ENGINE_PARITY_MISMATCH:'Écart Rust / Polars. Le résultat candidat est rejeté.',
+ LETTER_PREVIEW_REQUIRED:'Aperçu absent ou périmé. Prévisualisez à nouveau.',
+ LETTER_EXPORT_FAILED:'Impossible d’enregistrer le fichier à cet emplacement.',
+ LETTER_EXPORT_EXISTS:'Ce fichier existe déjà. Choisissez un nouveau nom.',
+ LETTER_EXPORT_BUSY:'Un dialogue d’export est déjà ouvert.',
+ LETTER_EXPORT_UNAVAILABLE:'Export natif indisponible sur cette plateforme.',
+
  LETTER_DECISION_REQUIRED:'Enregistrez d’abord la décision de mission.',
  LETTER_TEMPLATE_STATE:'Modèle incompatible avec la décision ou le type de mission.',
  LETTER_TEMPLATE_INVALID:'Modèle de lettre inconnu.',

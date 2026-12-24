@@ -1122,6 +1122,41 @@ impl Repository {
         }
         Ok(())
     }
+    /// Candidate read-only parity check on a bounded slice, not a full-dataset conclusion.
+    pub fn polars_check(&self, mission: &str, dataset: &str, offset: usize) -> Result<serde_json::Value> {
+        self.polars_check_with(mission, dataset, offset, crate::sidecar::aggregate)
+    }
+    // Private to the business crate; tests can exercise progress without an external executable.
+    pub(crate) fn polars_check_with(
+        &self, mission: &str, dataset: &str, offset: usize,
+        aggregate: impl FnOnce(&[[String; 3]]) -> Result<serde_json::Value>,
+    ) -> Result<serde_json::Value> {
+        self.dataset_scope(mission, dataset)?;
+        if offset > 5_000_000 { return err("IMPORT_PAGE"); }
+        let total: i64 = db(self.conn.query_row(
+            "SELECT count(*) FROM import_entry WHERE firm_id=? AND mission_id=? AND dataset_id=?",
+            params![self.firm_id, mission, dataset], |r| r.get(0)))?;
+        let mut q = db(self.conn.prepare("SELECT account,debit_minor,credit_minor FROM import_entry WHERE firm_id=? AND mission_id=? AND dataset_id=? ORDER BY source_row LIMIT 20000 OFFSET ?"))?;
+        let entries = db(q.query_map(params![self.firm_id, mission, dataset, offset as i64],
+            |r| Ok((r.get::<_,String>(0)?, r.get::<_,i64>(1)?, r.get::<_,i64>(2)?))))?;
+        let mut rows = Vec::new();
+        let mut sums: BTreeMap<String,(usize,i128,i128)> = BTreeMap::new();
+        for row in entries {
+            let (account,d,c) = db(row)?;
+            if d < 0 || c < 0 { return err("IMPORT_INTEGRITY"); }
+            let sum = sums.entry(account.clone()).or_default();
+            sum.0 += 1; sum.1 += i128::from(d); sum.2 += i128::from(c);
+            rows.push([account,d.to_string(),c.to_string()]);
+            if rows.len() % 1024 == 0 { crate::jobs::checkpoint(1024)?; }
+        }
+        crate::jobs::checkpoint((rows.len() % 1024) as u64)?;
+        if rows.is_empty() { return err("IMPORT_PAGE"); }
+        let expected = serde_json::json!({"rows":rows.len(),"accounts":sums.iter().map(|(a,(n,d,c))|
+            serde_json::json!([a,n,d.to_string(),c.to_string()])).collect::<Vec<_>>()});
+        let computed = aggregate(&rows)?;
+        if computed != expected { return err("ENGINE_PARITY_MISMATCH"); }
+        Ok(serde_json::json!({"matches":true,"offset":offset,"rows":rows.len(),"total":total,"accounts":sums.len()}))
+    }
     pub fn import_page(
         &self,
         mission: &str,

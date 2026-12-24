@@ -10,6 +10,7 @@ mod documents;
 mod imports;
 mod jobs;
 mod letters;
+pub mod sidecar;
 mod methodology;
 mod planning;
 pub use documents::{Document, DocumentContent, DocumentInput, PermanentVersion};

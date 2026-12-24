@@ -29,14 +29,14 @@ pub struct LetterInput {
     pub recipient: String,
     pub details: String,
 }
-#[derive(Serialize)]
+#[derive(Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
-struct LetterDraft {
+pub(crate) struct LetterDraft {
     template_id: String,
     template_version: String,
     title: String,
     decision_version: i64,
-    paragraphs: Vec<String>,
+    pub(crate) paragraphs: Vec<String>,
 }
 fn hash(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
@@ -218,7 +218,7 @@ impl Repository {
             .map(|t| json!({"id":t.0,"title":t.1,"version":TEMPLATE_VERSION}))
             .collect::<Vec<_>>()))
     }
-    fn draft_letter(&self, mission: &str, input: &LetterInput) -> Result<LetterDraft> {
+    pub(crate) fn draft_letter(&self, mission: &str, input: &LetterInput) -> Result<LetterDraft> {
         let (decision, kind) = self.letter_context(mission)?;
         let t = template(&input.template_id)?;
         if !allowed(t, &decision, &kind) {
@@ -248,9 +248,6 @@ impl Repository {
         paragraphs
             .push("Nom, qualité et signatures : à compléter après validation humaine.".into());
         paragraphs.push(format!("Modèle AuditOS candidat {TEMPLATE_VERSION} - {reference}. Vérifier l’adéquation à la juridiction et à la mission ; aucune conformité réglementaire automatique."));
-        for p in &paragraphs {
-            validate_pdf_text(p)?;
-        }
         Ok(LetterDraft {
             template_id: t.0.into(),
             template_version: TEMPLATE_VERSION.into(),
@@ -261,6 +258,7 @@ impl Repository {
     }
     pub fn preview_letter(&self, mission: &str, input: &LetterInput) -> Result<Value> {
         let draft = self.draft_letter(mission, input)?;
+        for p in &draft.paragraphs { validate_pdf_text(p)?; }
         serde_json::to_value(draft).map_err(|_| "BUSINESS_SERIALIZATION_ERROR".into())
     }
     pub fn generate_letter(&mut self, mission: &str, input: &LetterInput) -> Result<Value> {
@@ -268,7 +266,14 @@ impl Repository {
         let draft = self.draft_letter(mission, input)?;
         let pdf = pdf(&draft.paragraphs)?;
         let docx = docx(&draft.paragraphs)?;
-        let content = serde_json::to_string(&draft).map_err(|_| "BUSINESS_SERIALIZATION_ERROR")?;
+        self.store_letter(mission, draft, pdf, docx, "rust-legacy")
+    }
+    pub(crate) fn store_letter(&mut self, mission: &str, draft: LetterDraft, pdf: Vec<u8>, docx: Vec<u8>, renderer: &str) -> Result<Value> {
+        self.write()?;
+        self.member(mission)?;
+        let mut content_value = serde_json::to_value(&draft).map_err(|_| "BUSINESS_SERIALIZATION_ERROR")?;
+        content_value["renderer"] = json!(renderer);
+        let content = serde_json::to_string(&content_value).map_err(|_| "BUSINESS_SERIALIZATION_ERROR")?;
         let tx = db(self.conn.transaction())?;
         let count: i64 = db(tx.query_row(
             "SELECT COUNT(*) FROM mission_letter WHERE firm_id=? AND mission_id=?",
@@ -289,8 +294,9 @@ impl Repository {
             "mission_letter_generated",
             &letter,
         )?;
+        jobs::commit_barrier()?;
         db(tx.commit())?;
-        Ok(json!({"id":letter,"version":version}))
+        Ok(json!({"id":letter,"version":version,"pdfSha256":hash(&pdf)}))
     }
     pub fn list_letters(&self, mission: &str) -> Result<Value> {
         self.member(mission)?;

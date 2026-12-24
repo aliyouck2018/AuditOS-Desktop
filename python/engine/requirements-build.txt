@@ -1,0 +1,10 @@
+# Windows x64 build environment, candidate direct dependency pins.
+pyinstaller==6.18.0
+reportlab==4.4.10
+python-docx==1.2.0
+pypdfium2==5.13.0
+polars==2.2.0
+Pillow==13.0.0
+lxml==6.1.1
+charset-normalizer==3.5.3
+typing-extensions==4.16.0
